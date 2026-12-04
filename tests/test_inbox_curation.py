@@ -481,10 +481,18 @@ class TestGetCuration(CurationReadHarness, TestTemplate):
                 history_ids={"t1": "100", "t2": "200"},
             )
             # t1 was answered (e.g. the draft sent from Gmail); t2 was not.
-            res = self._run_get(
-                [_stub("t1", "999"), _stub("t2", "200")],
-                threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]},
-            )
+            with patch(
+                "services.inbox_curation_svc.clear_draft_best_effort",
+                wraps=inbox_curation_svc.clear_draft_best_effort,
+            ) as clear:
+                res = self._run_get(
+                    [_stub("t1", "999"), _stub("t2", "200")],
+                    threads={
+                        "t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]
+                    },
+                )
+            # One batched ledger update for the whole read.
+            clear.assert_called_once_with("alice", "d1")
             by_id = {r.thread_id: r for r in res.records}
             assert by_id["t1"].ledger_status == LedgerStatus.replied
             assert by_id["t1"].draft_id is None
@@ -951,6 +959,16 @@ class TestActionsUpdateLedger(TestTemplate):
             drafts = {r.thread_id: r.draft_id for r in list_records("alice")}
             assert drafts == {"t1": None, "t2": "d2"}
             assert list_records("bob")[0].draft_id == "d1"
+
+    def test_clear_draft_takes_many_in_one_update(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment(f"t{i}", draft_id=f"d{i}") for i in range(3)],
+            )
+            clear_draft_best_effort("alice", "d0", "d2")
+            drafts = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert drafts == {"t0": None, "t1": "d1", "t2": None}
 
     def test_clear_draft_swallows_db_error(self):
         for exc in (SQLAlchemyError("db down"), RuntimeError("no BACKEND_DB_URI")):

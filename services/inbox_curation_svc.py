@@ -296,10 +296,16 @@ def _drop_sent_drafts(user_id: str, records: list[CurationRecord]) -> None:
     The reply went out after the verdict, so the draft it suggested was sent
     (or superseded), even when it was sent from Gmail rather than through us.
     """
-    for rec in records:
-        if rec.ledger_status == LedgerStatus.replied and rec.draft_id:
-            clear_draft_best_effort(user_id, rec.draft_id)
-            rec.draft_id = None
+    sent = [
+        rec
+        for rec in records
+        if rec.ledger_status == LedgerStatus.replied and rec.draft_id
+    ]
+    if not sent:
+        return
+    clear_draft_best_effort(user_id, *(rec.draft_id for rec in sent if rec.draft_id))
+    for rec in sent:
+        rec.draft_id = None
 
 
 # Ledger rows read (and, past a full scan, membership-checked) per page.

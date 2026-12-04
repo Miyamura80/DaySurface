@@ -358,8 +358,8 @@ def mark_state_best_effort(
         )
 
 
-def clear_draft_best_effort(user_id: str, draft_id: str) -> None:
-    """Drop ``draft_id`` from any ledger row that points at it.
+def clear_draft_best_effort(user_id: str, *draft_ids: str) -> None:
+    """Drop each of ``draft_ids`` from any ledger row that points at it, in one update.
 
     Called once the draft is sent or discarded, so the triage view stops
     showing a draft that no longer exists. Best-effort, like
@@ -369,7 +369,7 @@ def clear_draft_best_effort(user_id: str, draft_id: str) -> None:
         with _session() as session:
             session.query(ThreadCuration).filter(
                 ThreadCuration.user_id == user_id,
-                ThreadCuration.draft_id == draft_id,
+                ThreadCuration.draft_id.in_(draft_ids),
             ).update(
                 # Keep updated_at: for a dismissed row it is the dismissal
                 # watermark, which a draft cleanup must not move.
@@ -382,7 +382,7 @@ def clear_draft_best_effort(user_id: str, draft_id: str) -> None:
             session.commit()
     # RuntimeError: no ledger database configured (db.engine), nothing to clear.
     except (SQLAlchemyError, RuntimeError) as exc:
-        log.warning("Ledger draft clear failed for draft {}: {}", draft_id, exc)
+        log.warning("Ledger draft clear failed for drafts {}: {}", draft_ids, exc)
 
 
 def purge_user(user_id: str) -> int:
