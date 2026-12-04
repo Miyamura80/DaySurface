@@ -32,6 +32,22 @@ mkdir -p "$E2E_HOME"
 : "${CURRENT_SCENARIO:=$E2E_HOME/current_scenario.json}"
 : "${TOOLCALL_LOG:=$E2E_HOME/toolcalls.jsonl}"
 
+# Goose's ui workspace pins engines (Node 24+, pnpm >=10.30) newer than the
+# sandbox ships. setup.sh installs a matching toolchain here when the system
+# one is too old; put it first on PATH so every script (vite, forge) uses it.
+: "${E2E_NODE_DIR:=$E2E_HOME/node}"
+[ -x "$E2E_NODE_DIR/bin/node" ] && PATH="$E2E_NODE_DIR/bin:$PATH"
+
+# Goose's dev main-process bundle was renamed main.js -> main.cjs upstream;
+# resolve whichever this checkout builds.
+desk_main() {
+  local f
+  for f in "$DESK/.vite/build/main.cjs" "$DESK/.vite/build/main.js"; do
+    [ -f "$f" ] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
 # e2e SQLite DB for the DaySurface server + the fixed user the API key belongs to
 : "${E2E_DB:=$E2E_HOME/daysurface_e2e.db}"
 : "${BACKEND_DB_URI:=sqlite:///$E2E_DB}"
@@ -47,7 +63,7 @@ mkdir -p "$E2E_HOME"
 : "${SRV_URL:=http://127.0.0.1:$SRV_PORT}"
 : "${MCP_URL:=$SRV_URL/mcp}"
 
-export SCRIPT_DIR E2E_HOME REPO GOOSE_SRC DESK ELECTRON_BIN GOOSE_BINARY \
+export PATH E2E_NODE_DIR SCRIPT_DIR E2E_HOME REPO GOOSE_SRC DESK ELECTRON_BIN GOOSE_BINARY \
        SCENARIO_DIR CURRENT_SCENARIO TOOLCALL_LOG E2E_DB BACKEND_DB_URI E2E_USER_ID \
        API_KEY_FILE VITE_PORT MOCK_PORT SRV_PORT SRV_URL MCP_URL
 

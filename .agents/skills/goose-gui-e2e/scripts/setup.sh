@@ -84,6 +84,29 @@ if [ ! -x "$ELECTRON_BIN" ]; then
   chmod +x "$DL/dist/electron"
 fi
 
+# ---- 2b. Node + pnpm matching ui/desktop's engines (official nodejs.org dist) ----
+NODE_WANT="$(python3 -c "import json,re,sys;e=json.load(open(sys.argv[1])).get('engines',{});print(re.search(r'\d+',e.get('node','0')).group())" "$DESK/package.json")"
+PNPM_WANT="$(python3 -c "import json,re,sys;e=json.load(open(sys.argv[1])).get('engines',{});m=re.search(r'[\d.]+',e.get('pnpm',''));print(m.group() if m else '')" "$DESK/package.json")"
+node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
+if [ "$(node_major)" -lt "$NODE_WANT" ]; then
+  log "system Node $(node -v 2>/dev/null) < required $NODE_WANT; installing Node $NODE_WANT into $E2E_NODE_DIR"
+  NV="$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c "import json,sys;print(next(r['version'] for r in json.load(sys.stdin) if r['version'].startswith('v$NODE_WANT.')))")"
+  ND="$E2E_HOME/node-dl"; mkdir -p "$ND"
+  TGZ="node-$NV-linux-x64.tar.xz"
+  curl -fsSL -o "$ND/$TGZ" "https://nodejs.org/dist/$NV/$TGZ"
+  curl -fsSL -o "$ND/SHASUMS256.txt" "https://nodejs.org/dist/$NV/SHASUMS256.txt"
+  ( cd "$ND" && grep " $TGZ\$" SHASUMS256.txt | sha256sum -c - ) || { echo "FATAL: Node checksum mismatch"; exit 1; }
+  rm -rf "$E2E_NODE_DIR"; mkdir -p "$E2E_NODE_DIR"
+  tar -xJf "$ND/$TGZ" -C "$E2E_NODE_DIR" --strip-components=1
+  PATH="$E2E_NODE_DIR/bin:$PATH"; export PATH
+fi
+if [ -n "$PNPM_WANT" ] && ! python3 -c "import sys;a,b=(tuple(map(int,v.split('.')[:3])) for v in sys.argv[1:]);sys.exit(a<b)" "$(pnpm -v 2>/dev/null || echo 0.0.0)" "$PNPM_WANT"; then
+  log "pnpm $(pnpm -v 2>/dev/null) < required $PNPM_WANT; installing pnpm into $E2E_NODE_DIR"
+  [ -x "$E2E_NODE_DIR/bin/node" ] || { echo "FATAL: need $E2E_NODE_DIR toolchain for pnpm"; exit 1; }
+  "$E2E_NODE_DIR/bin/npm" i -g --prefix "$E2E_NODE_DIR" "pnpm@^${PNPM_WANT%%.*}" >/dev/null
+fi
+log "toolchain: node $(node -v), pnpm $(pnpm -v)"
+
 # ---- 3. pnpm install the ui workspace (with the node-gyp override) ----
 # Gate on a completion stamp, NOT on node_modules existing: a failed pnpm install
 # leaves a partial node_modules behind, and gating on the dir would skip the retry.
@@ -122,17 +145,17 @@ if [ ! -x "$ELECTRON_BIN" ]; then
 fi
 log "Electron: $($ELECTRON_BIN --no-sandbox --version 2>/dev/null | tail -1)"
 
-# ---- 5. build the dev main-process bundle (.vite/build/main.js) that Playwright launches ----
-if [ ! -f "$DESK/.vite/build/main.js" ]; then
+# ---- 5. build the dev main-process bundle (.vite/build/main.{js,cjs}) that Playwright launches ----
+if ! desk_main >/dev/null; then
   log "building desktop bundles via electron-forge start (dev), then stopping"
   ( cd "$DESK" && node scripts/i18n-compile.js >/dev/null 2>&1 || true )
   xvfb-run -a bash -c "cd '$DESK' && ELECTRON_DISABLE_SANDBOX=1 timeout 180 ../node_modules/.bin/electron-forge start -- --no-sandbox --disable-gpu >'$E2E_HOME/forge_build.log' 2>&1" &
   FPID=$!
   # wait (bounded) for the bundle to appear, then stop forge
-  for _ in $(seq 1 90); do [ -f "$DESK/.vite/build/main.js" ] && break; sleep 2; done
+  for _ in $(seq 1 90); do desk_main >/dev/null && break; sleep 2; done
   pkill -9 -P "$FPID" 2>/dev/null || true; pkill -9 -f 'electron-forge' 2>/dev/null || true; pkill -9 -f 'dist/electron' 2>/dev/null || true
-  [ -f "$DESK/.vite/build/main.js" ] || { echo "FATAL: main.js not built (see $E2E_HOME/forge_build.log)"; exit 1; }
+  desk_main >/dev/null || { echo "FATAL: main bundle not built (see $E2E_HOME/forge_build.log)"; exit 1; }
 fi
-log "desktop main bundle ready: $DESK/.vite/build/main.js"
+log "desktop main bundle ready: $(desk_main)"
 
 log "SETUP COMPLETE - now: bash up.sh && bash run_test.sh settings_render"

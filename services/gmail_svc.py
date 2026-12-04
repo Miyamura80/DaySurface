@@ -43,7 +43,7 @@ from models.gmail import (
     InlineImageUpload,
 )
 from services import ConnectRequiredError, ModelFacingError, service
-from services._gmail_fake_backend import build_fake_gmail_client
+from services._gmail_fake import build_fake_gmail_client
 
 if TYPE_CHECKING:
     from google.oauth2.credentials import Credentials
@@ -495,7 +495,7 @@ def _maybe_fake_gmail_client():  # noqa: ANN202 - fake mirrors the dynamic Resou
     Gated on ``GMAIL_FAKE_BACKEND=1``. Hard-refuses under ``DEV_ENV=prod`` so the
     fake can never stand in for a real mailbox in production, no matter how the
     env is set. Used only by the MCP-App e2e harness to render Gmail apps offline
-    (no linked account / OAuth / network); see ``services/_gmail_fake_backend.py``.
+    (no linked account / OAuth / network); see ``services/_gmail_fake/``.
     """
     if os.environ.get("GMAIL_FAKE_BACKEND") != "1":
         return None
