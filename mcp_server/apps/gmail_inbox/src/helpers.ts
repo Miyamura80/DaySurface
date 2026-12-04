@@ -58,15 +58,21 @@ const BUCKET_CHIP: Record<string, LabelChip> = {
 // Map banked ledger records into the row shape the list already renders. The
 // ledger stores a summary + bucket rather than subject/sender, so the summary
 // becomes the primary line and the bucket + freshness become label chips.
+const REPLIED_CHIP: LabelChip = { name: "Replied", bg_color: "#e6f4ea", text_color: "#137333" };
+
+// ledger_status "replied": the user answered after the verdict and nobody has
+// written since. That fulfils "needs reply" and a suggested reply, so show it
+// instead of a call to action that already happened; other suggestions stand.
 export function curationToThreads(records: CurationRecord[]): CuratedThread[] {
   return records.map((r) => {
+    const replied = r.ledger_status === "replied";
     const labels: LabelChip[] = [];
-    const chip = r.bucket ? BUCKET_CHIP[r.bucket] : undefined;
+    const chip = replied ? REPLIED_CHIP : r.bucket ? BUCKET_CHIP[r.bucket] : undefined;
     if (chip) labels.push(chip);
     if (r.ledger_status === "stale")
       labels.push({ name: "Stale", bg_color: "#fef7e0", text_color: "#b06000" });
     const action =
-      r.suggested_action && r.suggested_action !== "none"
+      r.suggested_action && r.suggested_action !== "none" && !(replied && r.suggested_action === "reply")
         ? r.suggested_action.replace(/_/g, " ")
         : undefined;
     return {
@@ -103,24 +109,54 @@ export function draftFieldsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
   return a.to === b.to && a.cc === b.cc && a.bcc === b.bcc && a.subject === b.subject && a.body === b.body;
 }
 
+// Mirrored server-side in services/gmail_messages_svc.py (strip_quoted_replies)
+// so the model-facing thread drops exactly what the reader folds.
+//
+// Opening tag of a client's quoted-history container. The class must be a
+// whole token of the attribute (Gmail now emits
+// `class="gmail_quote gmail_quote_container"`), incl. quoted-printable
+// `class=3D"`; also Apple Mail's `<blockquote type="cite">` and Outlook's
+// reply header.
+const HTML_QUOTE_START_RE = new RegExp(
+  [
+    String.raw`<(?:div|blockquote)\b[^>]*\sclass\s*=(?:3D)?["'](?:[^"']*\s)?(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])`,
+    String.raw`<blockquote\b[^>]*\stype\s*=(?:3D)?["']cite["']`,
+    String.raw`<div\b[^>]*\sid\s*=(?:3D)?["'](?:yahoo_quoted(?:_\d+)?|divRplyFwdMsg|appendonsend)["']`,
+  ].join("|"),
+  "i",
+);
+
+// An attribution always carries a date or time ("On Sun, 29 Nov 2026 at
+// 22:18, ... wrote:"); requiring one keeps prose like "On reflection, as Bob
+// wrote: ..." in the message.
+const ATTRIBUTION = String.raw`On\s[\s\S]{0,150}?(?:\d{4}|\d{1,2}:\d{2})[\s\S]{0,200}?\swrote:`;
+
+// The name/email can carry markup (`<a href="mailto:...">`) and the line can
+// wrap, so tags and newlines are allowed; it must end at a tag or the end.
+const HTML_ON_WROTE_RE = new RegExp(String.raw`(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*${ATTRIBUTION}(?:\s|&nbsp;|&#160;)*(?=<|$)`, "i");
+
 export function splitHtmlAtQuote(html: string): { main: string; quoted: string | null } {
-  const markers = ['<div class="gmail_quote"', '<blockquote class="gmail_quote"', '<div class=3D"gmail_quote"'];
-  for (const marker of markers) {
-    const idx = html.indexOf(marker);
-    if (idx > 0) return { main: html.slice(0, idx), quoted: html.slice(idx) };
-  }
-  const onWroteRe = /(<br\s*\/?>[\s\S]{0,20}?On\s.{10,80}\s+wrote:\s*<br\s*\/?>)/i;
-  const m = onWroteRe.exec(html);
+  const start = HTML_QUOTE_START_RE.exec(html);
+  if (start && start.index > 0) return { main: html.slice(0, start.index), quoted: html.slice(start.index) };
+  const m = HTML_ON_WROTE_RE.exec(html);
   if (m && m.index > 50) return { main: html.slice(0, m.index), quoted: html.slice(m.index) };
   return { main: html, quoted: null };
 }
 
+// Plain-text attribution. Gmail hard-wraps text/plain at ~76 columns, so a long
+// name + address pushes "wrote:" onto the next line; check up to 3 lines joined
+// (CRs dropped, so CRLF bodies match too).
+const TEXT_ON_WROTE_RE = new RegExp(String.raw`^${ATTRIBUTION}\s*$`);
+
 export function splitTextAtQuote(text: string): { main: string; quoted: string | null } {
   const lines = text.split("\n");
-  const onWroteRe = /^On .{10,80} wrote:\s*$/;
-  for (let i = 0; i < lines.length; i++) {
-    if (onWroteRe.test(lines[i]) && i > 0)
-      return { main: lines.slice(0, i).join("\n"), quoted: lines.slice(i).join("\n") };
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].startsWith("On ")) continue;
+    for (let span = 1; span <= 3 && i + span <= lines.length; span++) {
+      const candidate = lines.slice(i, i + span).join(" ").replace(/\r/g, "");
+      if (TEXT_ON_WROTE_RE.test(candidate))
+        return { main: lines.slice(0, i).join("\n"), quoted: lines.slice(i).join("\n") };
+    }
   }
   let firstQ = -1;
   for (let i = 0; i < lines.length; i++) {

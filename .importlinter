@@ -122,7 +122,7 @@ forbidden_modules =
     services.gmail_attachments_svc
     services.gmail_curate_svc
     services.gmail_watch_svc
-    services._gmail_fake_backend
+    services._gmail_fake
     services._gmail_history
     services._gmail_quota
     services._gmail_retry

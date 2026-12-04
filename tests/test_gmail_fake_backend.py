@@ -1,6 +1,6 @@
 """Gating tests for the e2e-only fake Gmail backend.
 
-The fake (``services/_gmail_fake_backend.py``) lets the MCP-App e2e harness render
+The fake (``services/_gmail_fake/backend.py``) lets the MCP-App e2e harness render
 the Gmail apps offline. These tests pin the two invariants that keep it safe:
 it is off unless explicitly enabled, and it hard-refuses in production - plus a
 happy-path check that, when enabled, ``gmail_get_thread`` returns a real parsed

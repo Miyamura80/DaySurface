@@ -58,11 +58,14 @@ class LedgerStatus(StrEnum):
     - ``stale``     - a ledger row exists but someone else sent a message
       after the verdict was banked (needs re-reasoning). Read/label changes,
       drafts and the user's own replies never make a row stale.
+    - ``replied``   - the user sent a reply after the verdict and nobody has
+      written since, so a ``needs_reply`` verdict is already handled.
     - ``uncurated`` - no ledger row (or a ``pending`` one); never judged.
     """
 
     curated = "curated"
     stale = "stale"
+    replied = "replied"
     uncurated = "uncurated"
 
 

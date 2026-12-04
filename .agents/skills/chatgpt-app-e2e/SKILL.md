@@ -45,9 +45,11 @@ bash down.sh                      # stop test services  (down.sh --reset also dr
 
 `make test_apps_e2e` runs `up.sh && run_all.sh`. Each `run_test.sh` writes a
 screenshot of the real app (with the MCP App rendered) to
-`$E2E_HOME/shot_<scenario>.png`. Set `VIDEO_DIR=<dir>` to film the Xvfb screen to
-`<dir>/<scenario>.mp4` (ffmpeg `x11grab`; filming starts at the ready composer and
-holds 3 s on the result).
+`$E2E_HOME/shot_<scenario>.png`; scenarios with an `interact` block also write
+`shot_<scenario>_before.png` (pre-click). Set `RECORD_VIDEO_DIR=<dir>` (alias
+`VIDEO_DIR`) to film the Xvfb screen to `<dir>/<scenario>.mp4` (ffmpeg `x11grab`;
+filming starts at the ready composer, holds 1.5 s on each captured state and
+3 s on the result).
 
 ## Reporting a run (required)
 
@@ -173,7 +175,7 @@ The `gmail_inbox` app normally needs a linked Google account:
 (`ConnectRequiredError`) with no token row, so the tool errors **before**
 `send_app` and the iframe never mounts. To render them offline, `up.sh` starts
 the server with `GMAIL_FAKE_BACKEND=1`, which makes `_get_gmail_client` return a
-fixture-serving fake (`services/_gmail_fake_backend.py`) instead of hitting
+fixture-serving fake (`services/_gmail_fake/backend.py`) instead of hitting
 Google - no linked account, OAuth, or network. The fixtures are raw-Gmail-API
 shaped, so the *real* service parsing → Pydantic `GmailThread` runs end-to-end;
 only the network boundary is faked. The flag is **hard-refused under
@@ -392,6 +394,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 | `scenarios/settings_render.json` | the model opens the Settings app; assert it renders |
 | `scenarios/settings_subscribe.json` | click "Add endpoint" → `settings.subscribe` → assert the re-render |
 | `scenarios/gmail_thread_render.json` | the model opens a thread via `gmail_get_thread`; assert the gmail_inbox reader iframe renders (needs `GMAIL_FAKE_BACKEND`) |
+| `scenarios/gmail_quote_fold.json` | a reply in modern Gmail markup (`gmail_quote gmail_quote_container`) renders with its quoted history folded behind `•••`; clicking it reveals the earlier message and flips the toggle to "Hide quoted text" (client-side re-render, fixture thread `t-1002`) |
 | `scenarios/gmail_compose_send.json` | `gmail_reply_to_thread` opens the InlineComposer on the draft, then clicks Send in the iframe and asserts the terminal "Message sent" panel |
 | `scenarios/gmail_remote_images.json` | remote-image pipeline - assert the blocked-by-default "Show images" banner, click it, assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically) |
 | `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |

@@ -20,7 +20,7 @@
 // screenshot. Exits non-zero on any drive/render failure so run_test.sh aborts
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { startWebviewProxy } from "./cdp_webview_proxy.mjs";
 
@@ -220,14 +220,18 @@ const app = spawn(BIN, [
   stdio: ["ignore", ...Array(2).fill(openSync(`${shot || path.join(E2E_HOME, name)}.app.log`, "w"))],
 });
 
-// VIDEO_DIR=<dir> records the Xvfb screen to <dir>/<scenario>.mp4 (ffmpeg x11grab).
+// RECORD_VIDEO_DIR=<dir> (alias VIDEO_DIR) records the Xvfb screen to <dir>/<scenario>.mp4 (ffmpeg x11grab).
 // CDP-attached Playwright cannot use recordVideo, so the display itself is filmed;
 // 1280x820 is the app window at the top-left of the Xvfb screen (VIDEO_SIZE overrides).
 // Filming starts once the composer is ready, so the clip skips the launch spinner.
+const VIDEO_DIR = process.env.RECORD_VIDEO_DIR || process.env.VIDEO_DIR;
+// While recording, hold each captured state 1.5s so a human can follow it.
+const linger = (w) => (recorder && w ? w.waitForTimeout(1500).catch(() => {}) : Promise.resolve());
 let recorder;
 const startRecording = () => {
-  if (!process.env.VIDEO_DIR || !process.env.DISPLAY) return;
-  const out = path.join(process.env.VIDEO_DIR, `${name}.mp4`);
+  if (!VIDEO_DIR || !process.env.DISPLAY) return;
+  mkdirSync(VIDEO_DIR, { recursive: true });
+  const out = path.join(VIDEO_DIR, `${name}.mp4`);
   recorder = spawn("ffmpeg", [
     "-y", "-loglevel", "error", "-f", "x11grab", "-framerate", "15",
     "-video_size", process.env.VIDEO_SIZE || "1280x820", "-i", process.env.DISPLAY,
@@ -323,8 +327,12 @@ try {
     // interact leg and can end up in a different window, and a PASS filed
     // against a screenshot of unrelated chrome is worse than no screenshot.
     const ownWin = () => allPages().find((w) => w.frames().includes(frame)) || win;
+    await linger(win);
     if (shot) {
       await ownWin().screenshot({ path: shot });
+      // With an interact leg the main shot is overwritten post-click; keep the
+      // pre-click state too so the before/after pair is reviewable.
+      if (interact) await ownWin().screenshot({ path: shot.replace(/\.png$/, "_before.png") }).catch(() => {});
       // the whole host window too: the app in context, inline in the chat
       await win.screenshot({ path: shot.replace(/\.png$/, ".host.png") }).catch(() => {});
       log("screenshot ->", shot);
@@ -460,6 +468,7 @@ try {
           (wantSel.length ? ` selectors matched [${result.interact_sel_matched}] missing [${result.interact_sel_missing}]` : "") +
           (result.inputs ? ` inputs=${JSON.stringify(result.inputs)}` : "") +
           (interact.click ? ` click_enabled=${result.click_enabled} click_landed=${result.click_landed}` : ""));
+        await linger(win);
         if (shot) { await ownWin().screenshot({ path: shot }); } // reshoot the post-interaction DOM
       } catch (e) {
         log("interaction ERROR", e.message.split("\n")[0]);
