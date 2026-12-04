@@ -112,7 +112,7 @@ _HTML_QUOTE_START_RE = re.compile(
             r"""<(?:div|blockquote)\b[^>]*\sclass\s*=(?:3D)?["'](?:[^"']*\s)?"""
             r"""(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])""",
             r"""<blockquote\b[^>]*\stype\s*=(?:3D)?["']cite["']""",
-            r"""<div\b[^>]*\sid\s*=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']""",
+            r"""<div\b[^>]*\sid\s*=(?:3D)?["'](?:yahoo_quoted(?:_\d+)?|divRplyFwdMsg|appendonsend)["']""",
         )
     ),
     re.IGNORECASE,
@@ -121,7 +121,8 @@ _HTML_QUOTE_START_RE = re.compile(
 # "On reflection, as Bob wrote: ..." in the message.
 _ATTRIBUTION = r"On\s[\s\S]{0,150}?(?:\d{4}|\d{1,2}:\d{2})[\s\S]{0,200}?\swrote:"
 _ON_WROTE_HTML_RE = re.compile(
-    rf"(?:<br\s*/?>|<div[^>]*>|<p[^>]*>)\s*{_ATTRIBUTION}\s*(?=<|$)", re.IGNORECASE
+    rf"(?:<br\s*/?>|<div[^>]*>|<p[^>]*>)\s*{_ATTRIBUTION}(?:\s|&nbsp;|&#160;)*(?=<|$)",
+    re.IGNORECASE,
 )
 _ON_WROTE_TEXT_RE = re.compile(rf"^{_ATTRIBUTION}\s*$")
 # Gmail hard-wraps text/plain at ~76 columns, so a long name + address pushes

@@ -797,6 +797,11 @@ class TestGmailGetThread(TestTemplate):
         for attr in ('data-class="gmail_quote"', 'data-id="divRplyFwdMsg"'):
             kept = reply + f"<div {attr}>kept</div>"
             assert _strip_quoted_html(kept) == kept
+        # Yahoo's id container, and an attribution followed by &nbsp;.
+        yahoo = '<div id="yahoo_quoted_8459713458" class="ydp1yahoo_quoted">old</div>'
+        assert _strip_quoted_html(reply + yahoo) == reply
+        nbsp = "<br>On Sun, 29 Nov 2026 at 22:18, Olga wrote:&nbsp;<br>Dear Eito"
+        assert _strip_quoted_html(reply + nbsp) == reply
         # Undated "On ... wrote:" prose stays.
         prose = reply + "<p>On reflection, as Bob wrote: the plan holds.</p>"
         assert _strip_quoted_html(prose) == prose

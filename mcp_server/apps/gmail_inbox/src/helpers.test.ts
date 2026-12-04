@@ -91,6 +91,13 @@ describe("splitHtmlAtQuote", () => {
     expect(splitHtmlAtQuote(reply + quote).quoted).toBe(quote);
   });
 
+  it("folds Yahoo's id container and an attribution followed by &nbsp;", () => {
+    const yahoo = '<div id="yahoo_quoted_8459713458" class="ydp1yahoo_quoted">old</div>';
+    expect(splitHtmlAtQuote(reply + yahoo).quoted).toBe(yahoo);
+    const nbsp = "<br>On Sun, 29 Nov 2026 at 22:18, Olga wrote:&nbsp;<br>Dear Eito";
+    expect(splitHtmlAtQuote(reply + nbsp).quoted).toBe(nbsp);
+  });
+
   it("does not treat a class that merely contains gmail_quote as the quote", () => {
     expect(splitHtmlAtQuote(reply + '<div class="foo-gmail_quote">kept</div>').quoted).toBeNull();
     expect(splitHtmlAtQuote(reply + '<div data-class="gmail_quote">kept</div>').quoted).toBeNull();

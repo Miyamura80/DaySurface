@@ -115,7 +115,7 @@ const HTML_QUOTE_START_RE = new RegExp(
   [
     String.raw`<(?:div|blockquote)\b[^>]*\sclass\s*=(?:3D)?["'](?:[^"']*\s)?(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])`,
     String.raw`<blockquote\b[^>]*\stype\s*=(?:3D)?["']cite["']`,
-    String.raw`<div\b[^>]*\sid\s*=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']`,
+    String.raw`<div\b[^>]*\sid\s*=(?:3D)?["'](?:yahoo_quoted(?:_\d+)?|divRplyFwdMsg|appendonsend)["']`,
   ].join("|"),
   "i",
 );
@@ -127,7 +127,7 @@ const ATTRIBUTION = String.raw`On\s[\s\S]{0,150}?(?:\d{4}|\d{1,2}:\d{2})[\s\S]{0
 
 // The name/email can carry markup (`<a href="mailto:...">`) and the line can
 // wrap, so tags and newlines are allowed; it must end at a tag or the end.
-const HTML_ON_WROTE_RE = new RegExp(String.raw`(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*${ATTRIBUTION}\s*(?=<|$)`, "i");
+const HTML_ON_WROTE_RE = new RegExp(String.raw`(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*${ATTRIBUTION}(?:\s|&nbsp;|&#160;)*(?=<|$)`, "i");
 
 export function splitHtmlAtQuote(html: string): { main: string; quoted: string | null } {
   const start = HTML_QUOTE_START_RE.exec(html);
