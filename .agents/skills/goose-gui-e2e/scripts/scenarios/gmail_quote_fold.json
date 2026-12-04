@@ -1,0 +1,35 @@
+{
+  "comment": "Quoted history in modern Gmail markup (class=\"gmail_quote gmail_quote_container\") must render folded behind the ••• toggle. The reply text renders; clicking 'Show quoted text' reveals the earlier message and flips the toggle to 'Hide quoted text'. Pure client-side re-render, so the proof is the post-click DOM plus the selector flip.",
+  "prompt": "Open the meeting with Dr Okafor thread.",
+  "plan": [
+    {
+      "match": "gmail_get_thread",
+      "args": {
+        "thread_id": "t-1002"
+      }
+    }
+  ],
+  "final": "Opened the thread.",
+  "app_uri": "ui://daysurface/gmail_inbox",
+  "expect": {
+    "tool_called": "gmail_get_thread",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "Meeting with Dr Okafor",
+      "next Friday works best"
+    ],
+    "interaction_rendered": true
+  },
+  "interact": {
+    "click": {
+      "selector": "button[title=\"Show quoted text\"]"
+    },
+    "expect_dom_contains": [
+      "delighted to arrange a meeting"
+    ],
+    "expect_selectors": [
+      "button[title=\"Hide quoted text\"]"
+    ]
+  }
+}

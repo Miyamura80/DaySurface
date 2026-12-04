@@ -13,8 +13,10 @@
 // Writes $E2E_HOME/pw_result_<name>.json for the oracle (mcp_probe.py) and a
 // screenshot. Exits non-zero on any drive/render failure so run_test.sh aborts
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
 
 const PW = process.env.PLAYWRIGHT || "playwright";
 const pkg = (await import(PW)).default ?? (await import(PW));
@@ -26,6 +28,12 @@ const E2E_HOME = process.env.E2E_HOME;
 const VITE_PORT = process.env.VITE_PORT || "5173";
 const scenarioPath = process.argv[2];
 const shot = process.argv[3];
+// Opt-in: RECORD_VIDEO_DIR=<dir> records the Xvfb display to <dir>/<scenario>.mp4
+// with ffmpeg x11grab, and lingers on each captured state so a human can follow
+// it. Not Playwright's recordVideo: on Electron its screencast stalls the first
+// window's load (waitForLoadState times out).
+const VIDEO_DIR = process.env.RECORD_VIDEO_DIR;
+const linger = (w) => (VIDEO_DIR ? w.waitForTimeout(1500) : Promise.resolve());
 const sc = JSON.parse(readFileSync(scenarioPath, "utf8"));
 const name = path.basename(scenarioPath).replace(/\.json$/, "");
 const resultPath = path.join(E2E_HOME, `pw_result_${name}.json`);
@@ -177,11 +185,46 @@ async function readInputs(frame, interact) {
 const satisfied = (got, interact) =>
   (!interact.fill || got.fill === interact.fill.value) && (!interact.check || got.check === true);
 
-const app = await electron.launch({
-  executablePath: `${GOOSE_SRC}/ui/node_modules/electron/dist/electron`,
-  args: [`${GOOSE_SRC}/ui/desktop/.vite/build/main.js`, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-  env, timeout: 90000,
+let recorder = null;
+const videoOut = VIDEO_DIR ? path.join(VIDEO_DIR, `${name}.mp4`) : null;
+if (VIDEO_DIR) {
+  mkdirSync(VIDEO_DIR, { recursive: true });
+  const out = videoOut;
+  // Size matches run_test.sh's `xvfb-run -screen 0 1500x1000x24`.
+  // Lowest priority + cheapest encode: a busy encoder starves the host and the
+  // app iframe can stay a collapsed strip until the next re-layout.
+  recorder = spawn("nice", ["-n", "19", process.env.FFMPEG || "ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-framerate", "10",
+    "-video_size", "1500x1000", "-i", process.env.DISPLAY, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
+    "-pix_fmt", "yuv420p", "-movflags", "+faststart", out], { stdio: ["pipe", "inherit", "inherit"] });
+  recorder.on("error", (e) => { log("video recorder failed:", e.message); recorder = null; });
+  log("recording video ->", out);
+}
+const stopRecorder = () => new Promise((resolve) => {
+  if (!recorder || recorder.exitCode !== null) return resolve();
+  recorder.on("exit", resolve);
+  recorder.stdin.end("q"); // ffmpeg finalises the mp4 on 'q'
+  setTimeout(() => { recorder?.kill("SIGINT"); resolve(); }, 10000);
 });
+// A recording was asked for, so a run without one is not a pass: `nice` hides
+// a missing or broken ffmpeg behind a normal spawn, so check the output.
+const videoMissing = () => videoOut !== null && !existsSync(videoOut);
+
+// Upstream renamed the dev bundle main.js -> main.cjs; take whichever exists.
+const DESK_MAIN = [".vite/build/main.cjs", ".vite/build/main.js"]
+  .map((f) => `${GOOSE_SRC}/ui/desktop/${f}`)
+  .find((f) => existsSync(f)) || `${GOOSE_SRC}/ui/desktop/.vite/build/main.js`;
+let app;
+try {
+  app = await electron.launch({
+    executablePath: `${GOOSE_SRC}/ui/node_modules/electron/dist/electron`,
+    args: [DESK_MAIN, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+    env, timeout: 90000,
+  });
+} catch (e) {
+  console.log("DRIVE: ERROR launch:", e.message.split("\n")[0]);
+  await stopRecorder(); // never leave ffmpeg recording past a failed launch
+  process.exit(1);
+}
 let ok = false;
 try {
   let win = await app.firstWindow();
@@ -226,7 +269,11 @@ try {
     // interact leg and can end up in a different window, and a PASS filed
     // against a screenshot of unrelated chrome is worse than no screenshot.
     const ownWin = () => app.windows().find((w) => w.frames().includes(frame)) || win;
+    await linger(win);
     if (shot) { await ownWin().screenshot({ path: shot }); log("screenshot ->", shot); }
+    // With an interact leg the main shot is overwritten post-click; keep the
+    // pre-click state too so the before/after pair is reviewable.
+    if (shot && interact) await ownWin().screenshot({ path: shot.replace(/\.png$/, "_before.png") });
 
     // --- optional in-iframe interaction (scenario 2: click -> re-render) ---
     // Drive a real control INSIDE the sandboxed app iframe, then assert the DOM
@@ -358,6 +405,7 @@ try {
           (wantSel.length ? ` selectors matched [${result.interact_sel_matched}] missing [${result.interact_sel_missing}]` : "") +
           (result.inputs ? ` inputs=${JSON.stringify(result.inputs)}` : "") +
           (interact.click ? ` click_enabled=${result.click_enabled} click_landed=${result.click_landed}` : ""));
+        await linger(win);
         if (shot) { await ownWin().screenshot({ path: shot }); } // reshoot the post-interaction DOM
       } catch (e) {
         log("interaction ERROR", e.message.split("\n")[0]);
@@ -388,6 +436,12 @@ try {
   writeResult();
   try { if (shot) { const w = await app.firstWindow(); await w.screenshot({ path: shot }); } } catch {}
 } finally {
+  await linger(app.windows()[0] || { waitForTimeout: (ms) => new Promise((r) => setTimeout(r, ms)) });
+  await stopRecorder();
   await app.close();
+}
+if (ok && videoMissing()) {
+  console.log(`DRIVE: FAIL (RECORD_VIDEO_DIR set but no video at ${videoOut})`);
+  ok = false;
 }
 process.exit(ok ? 0 : 1);
