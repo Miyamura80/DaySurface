@@ -109,10 +109,10 @@ def _message_summary_from_metadata(msg: dict[str, Any]) -> GmailMessageSummary:
 _HTML_QUOTE_START_RE = re.compile(
     "|".join(
         (
-            r"""<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'](?:[^"']*\s)?"""
+            r"""<(?:div|blockquote)\b[^>]*\sclass\s*=(?:3D)?["'](?:[^"']*\s)?"""
             r"""(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])""",
-            r"""<blockquote\b[^>]*\btype=(?:3D)?["']cite["']""",
-            r"""<div\b[^>]*\bid=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']""",
+            r"""<blockquote\b[^>]*\stype\s*=(?:3D)?["']cite["']""",
+            r"""<div\b[^>]*\sid\s*=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']""",
         )
     ),
     re.IGNORECASE,

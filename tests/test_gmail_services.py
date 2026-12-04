@@ -793,6 +793,10 @@ class TestGmailGetThread(TestTemplate):
         # A class that only contains the marker is not the quote container.
         kept = reply + '<div class="foo-gmail_quote">kept</div>'
         assert _strip_quoted_html(kept) == kept
+        # Look-alike attributes (data-class, data-id) are not the marker.
+        for attr in ('data-class="gmail_quote"', 'data-id="divRplyFwdMsg"'):
+            kept = reply + f"<div {attr}>kept</div>"
+            assert _strip_quoted_html(kept) == kept
         # Undated "On ... wrote:" prose stays.
         prose = reply + "<p>On reflection, as Bob wrote: the plan holds.</p>"
         assert _strip_quoted_html(prose) == prose

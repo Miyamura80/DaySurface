@@ -113,9 +113,9 @@ export function draftFieldsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
 // reply header.
 const HTML_QUOTE_START_RE = new RegExp(
   [
-    String.raw`<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'](?:[^"']*\s)?(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])`,
-    String.raw`<blockquote\b[^>]*\btype=(?:3D)?["']cite["']`,
-    String.raw`<div\b[^>]*\bid=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']`,
+    String.raw`<(?:div|blockquote)\b[^>]*\sclass\s*=(?:3D)?["'](?:[^"']*\s)?(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])`,
+    String.raw`<blockquote\b[^>]*\stype\s*=(?:3D)?["']cite["']`,
+    String.raw`<div\b[^>]*\sid\s*=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']`,
   ].join("|"),
   "i",
 );

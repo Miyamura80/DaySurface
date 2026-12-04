@@ -93,6 +93,8 @@ describe("splitHtmlAtQuote", () => {
 
   it("does not treat a class that merely contains gmail_quote as the quote", () => {
     expect(splitHtmlAtQuote(reply + '<div class="foo-gmail_quote">kept</div>').quoted).toBeNull();
+    expect(splitHtmlAtQuote(reply + '<div data-class="gmail_quote">kept</div>').quoted).toBeNull();
+    expect(splitHtmlAtQuote(reply + '<div data-id="divRplyFwdMsg">kept</div>').quoted).toBeNull();
   });
 
   it("keeps an undated 'On ... wrote:' paragraph in the message", () => {
