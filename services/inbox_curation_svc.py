@@ -30,6 +30,7 @@ from loguru import logger as log
 
 from models.curation import (
     CoverageSummary,
+    CurationRecord,
     GetCurationInput,
     GetCurationResult,
     InboxSearchInput,
@@ -44,6 +45,7 @@ from services._gmail_history import HistoryGoneError, iter_history_pages
 from services._gmail_quota import QuotaBudget
 from services.curation_ledger import (
     as_utc,
+    clear_draft_best_effort,
     list_record_ids,
     list_records,
     load_status_map,
@@ -193,7 +195,7 @@ def _changed_thread_ids(
         "them, flagged stale). For inbox threads, 'stale' means someone else "
         "wrote since the verdict; 'replied' means the user sent a reply after the "
         "verdict and nobody has written since, so a needs_reply verdict is already "
-        "handled. Call this FIRST for any 'what's important / triage my inbox' "
+        "handled (its draft_id is dropped: that draft was sent). Call this FIRST for any 'what's important / triage my inbox' "
         "request. If coverage shows many uncurated or stale threads and the user "
         "wants a thorough pass, go deeper with inbox_search + inbox_save_curation; "
         "otherwise answer directly from these banked verdicts."
@@ -284,7 +286,20 @@ def inbox_get_curation(input: GetCurationInput) -> GetCurationResult:
         if len(kept) >= input.limit:
             break
 
+    _drop_sent_drafts(input.user_id, kept)
     return GetCurationResult(records=kept, coverage=coverage)
+
+
+def _drop_sent_drafts(user_id: str, records: list[CurationRecord]) -> None:
+    """Forget the draft on each replied record, in the response and the ledger.
+
+    The reply went out after the verdict, so the draft it suggested was sent
+    (or superseded), even when it was sent from Gmail rather than through us.
+    """
+    for rec in records:
+        if rec.ledger_status == LedgerStatus.replied and rec.draft_id:
+            clear_draft_best_effort(user_id, rec.draft_id)
+            rec.draft_id = None
 
 
 # Ledger rows read (and, past a full scan, membership-checked) per page.

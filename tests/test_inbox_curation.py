@@ -473,6 +473,26 @@ class TestGetCuration(CurationReadHarness, TestTemplate):
             assert res.coverage.curated == 1
             assert res.coverage.stale == 0
 
+    def test_replied_row_drops_its_sent_draft(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1", draft_id="d1"), _judgment("t2", draft_id="d2")],
+                history_ids={"t1": "100", "t2": "200"},
+            )
+            # t1 was answered (e.g. the draft sent from Gmail); t2 was not.
+            res = self._run_get(
+                [_stub("t1", "999"), _stub("t2", "200")],
+                threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]},
+            )
+            by_id = {r.thread_id: r for r in res.records}
+            assert by_id["t1"].ledger_status == LedgerStatus.replied
+            assert by_id["t1"].draft_id is None
+            assert by_id["t2"].draft_id == "d2"
+            # The ledger forgets it too, so the next read and inbox_search agree.
+            stored = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert stored == {"t1": None, "t2": "d2"}
+
     def test_reply_after_new_incoming_reads_replied(self):
         later_still = _LATER + timedelta(hours=1)
         with _patch_db(), _patch_fernet():
