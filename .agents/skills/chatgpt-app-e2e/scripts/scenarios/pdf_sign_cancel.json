@@ -1,6 +1,6 @@
 {
   "seed": "seed_pdf_doc.py",
-  "prompt": "the NDA (doc e2e-nda-doc) is filled in - set it up for me to sign, signature on page 1 at x=140 y=545",
+  "prompt": "in daysurface, request my signature on the NDA I already opened (doc_id e2e-nda-doc): page 1, x=140 y=545",
   "plan": [
     {
       "match": "pdf_request_signature",

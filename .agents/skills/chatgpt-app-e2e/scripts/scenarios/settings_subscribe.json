@@ -1,5 +1,5 @@
 {
-  "prompt": "open my settings, I want to add a webhook",
+  "prompt": "open my daysurface settings, I want to add a webhook",
   "plan": [
     {
       "match": "webhook_settings"

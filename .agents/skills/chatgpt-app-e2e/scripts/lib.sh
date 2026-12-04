@@ -58,10 +58,13 @@ if [ -z "${PLAYWRIGHT:-}" ]; then
   done
 fi
 : "${PLAYWRIGHT:=playwright}"
+# `ws` for cdp_webview_proxy.mjs (the MCP App lives in a <webview> Playwright
+# can't see directly); setup.sh installs it into $E2E_HOME.
+: "${WS_MODULE:=$E2E_HOME/node_modules/ws/index.js}"
 
 export SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME \
        SCENARIO_DIR E2E_DB BACKEND_DB_URI E2E_USER_ID API_KEY_FILE CDP_PORT \
-       SRV_PORT SRV_URL MCP_URL PLAYWRIGHT
+       SRV_PORT SRV_URL MCP_URL PLAYWRIGHT WS_MODULE
 
 log(){ echo "[$(printf '%(%H:%M:%S)T' -1)] $*"; }
 

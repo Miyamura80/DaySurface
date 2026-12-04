@@ -50,4 +50,7 @@ missing="$(ldd "$CHATGPT_BIN" 2>/dev/null | grep 'not found' || true)"
 [ -z "$missing" ] || { log "FATAL missing runtime libraries (use CHATGPT_INSTALL=apt):"; echo "$missing"; exit 1; }
 [ -x "$CODEX_BIN" ] || { log "FATAL bundled codex missing at $CODEX_BIN - the package layout changed"; exit 1; }
 log "codex: $("$CODEX_BIN" --version)"
+# ws: the WebSocket server behind cdp_webview_proxy.mjs (Node has no built-in one)
+[ -f "$WS_MODULE" ] || npm install --prefix "$E2E_HOME" --no-save --silent ws@8 \
+  || { log "FATAL npm install ws"; exit 1; }
 log "SETUP DONE - next: bash up.sh"

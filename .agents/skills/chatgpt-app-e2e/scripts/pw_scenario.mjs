@@ -23,6 +23,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { startWebviewProxy } from "./cdp_webview_proxy.mjs";
 
 const PW = process.env.PLAYWRIGHT || "playwright";
 const pkg = (await import(PW)).default ?? (await import(PW));
@@ -31,6 +32,9 @@ const { chromium } = pkg;
 const E2E_HOME = process.env.E2E_HOME;
 const BIN = process.env.CHATGPT_BIN || "/usr/lib/chatgpt/ChatGPT";
 const PORT = process.env.CDP_PORT || "9333";
+// The MCP App lives in a <webview> guest Playwright can't see; connect through
+// a proxy that relabels it as a page (cdp_webview_proxy.mjs). Needs `ws`.
+const WS_MODULE = process.env.WS_MODULE || "ws";
 const TURN_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS || 180000);
 const SESSIONS = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
 const scenarioPath = process.argv[2];
@@ -77,6 +81,7 @@ const writeResult = () => writeFileSync(resultPath, JSON.stringify(result, null,
 // Every page of every context on the CDP connection. The MCP App iframe can be
 // out-of-process; Playwright's Chromium CDP attach still lists it in frames().
 let browser = null;
+let proxy = null;
 const allPages = () => (browser ? browser.contexts().flatMap((c) => c.pages()) : []);
 
 // Codex session rollouts (*.jsonl), newest last. The drive snapshots this set
@@ -239,7 +244,8 @@ let win = null;
 let before = new Set();
 try {
   for (let i = 0; i < 60 && !browser; i++) {
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => null);
+    proxy ??= await startWebviewProxy(PORT, WS_MODULE);
+    browser = await chromium.connectOverCDP(proxy.url).catch(() => null);
     if (!browser) await sleep(1000);
   }
   if (!browser) throw new Error(`no CDP endpoint on :${PORT} (see ${shot}.app.log)`);
@@ -305,7 +311,12 @@ try {
     // interact leg and can end up in a different window, and a PASS filed
     // against a screenshot of unrelated chrome is worse than no screenshot.
     const ownWin = () => allPages().find((w) => w.frames().includes(frame)) || win;
-    if (shot) { await ownWin().screenshot({ path: shot }); log("screenshot ->", shot); }
+    if (shot) {
+      await ownWin().screenshot({ path: shot });
+      // the whole host window too: the app in context, inline in the chat
+      await win.screenshot({ path: shot.replace(/\.png$/, ".host.png") }).catch(() => {});
+      log("screenshot ->", shot);
+    }
 
     // --- optional in-iframe interaction (scenario 2: click -> re-render) ---
     // Drive a real control INSIDE the sandboxed app iframe, then assert the DOM
@@ -483,6 +494,7 @@ try {
 } finally {
   await stopRecording();
   await browser?.close().catch(() => {});
+  proxy?.close();
   try { process.kill(-app.pid, "SIGKILL"); } catch {}
   killApp();
 }

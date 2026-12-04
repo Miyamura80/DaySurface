@@ -311,33 +311,44 @@ acting, or pass different arguments than `plan` lists. Read the rollout
 app bug. If the model keeps missing, put the missing fact in the prompt rather
 than turning the prompt into instructions.
 
+Two facts the prompts carry for that reason. They **name the server** ("in
+daysurface", "my daysurface settings"): the app also has its own settings, a browser
+tool (`js`) and computer use, and a bare "open my settings" goes to those. And
+the PDF prompts say the document is **already open**: given only a doc ID, the
+model went looking for the PDF in Gmail instead of calling
+`pdf_request_signature`.
+
 ## Does the host render MCP Apps?
 
-The assertions need the app to mount `ui://` resources in an iframe. If a
-scenario fails with `app iframe NOT found`, the frame-tree dump `pw_scenario.mjs`
-prints says whether any child frame appeared at all. No child frames, with the
-tool call present in the rollout, means this app build rendered the result as
-text: a host capability gap, not a DaySurface regression.
+Yes, given two things this harness now provides:
 
-**Known state (app 26.1123.101703, codex 0.173.0-alpha.4.1, Claude Code cloud
-sandbox): the app does not mount the iframe.** Everything up to it works: the
-model calls the tool, the server returns `_meta.ui`, and the rollout records
-`"mcpAppResourceUri": "ui://daysurface/settings"`. The tool row then shows the
-JSON result. What was checked:
+1. **Network.** The app loads its feature gates from Statsig at
+   `ab.chatgpt.com`, and hosts each MCP server's app frame on its own
+   `mcp-registration-<hash>.web-sandbox.oaiusercontent.com` subdomain. In the
+   Claude Code cloud sandbox both are refused until the environment allows
+   `ab.chatgpt.com` and `*.web-sandbox.oaiusercontent.com` (wildcard: the
+   subdomain differs per server). Without them the tool call works but the
+   tool row only shows the JSON result, and the app log has
+   `mcp_app_sandbox.guest_load_failed ... ERR_TUNNEL_CONNECTION_FAILED`.
+2. **A way in.** The app does not put the MCP App in an `<iframe>` of its
+   window: it renders it in an Electron `<webview>` guest, which CDP reports as
+   target type `webview`. Playwright only wraps `page` targets, and Chromium's
+   auto-attach skips webview guests, so `page.frames()` never contains the app.
+   `pw_scenario.mjs` therefore connects through `cdp_webview_proxy.mjs`, which
+   discovers webview targets, attaches to them, and relabels them as pages. The
+   app's frame (an `about:blank` child of the skybridge page) is then found and
+   driven like any other. The proxy needs `ws` (`setup.sh` installs it into
+   `$E2E_HOME`; `WS_MODULE` overrides the path); `CDP_PROXY_LOG=<file>` logs its
+   `Target.*` traffic.
 
-- The app does support MCP Apps: it declares the `io.modelcontextprotocol/ui`
-  extension at `initialize` and forces `features.mcp_app_ui` on every thread.
-- Codex's own `enable_mcp_apps` flag (`codex features list`, "under development")
-  is set by `configure_chatgpt.sh`; it did not change the result on its own.
-- The app hosts app frames on `web-sandbox.oaiusercontent.com` (or a
-  `codex-sandbox:` scheme), and loads its feature gates from Statsig at
-  `ab.chatgpt.com`. The sandbox proxy refuses both, so gates fall back to their
-  defaults. The likeliest cause is one of these two; neither has been tested
-  with the host reachable, so which one (if either) is unconfirmed.
+If a scenario fails with `app iframe NOT found`, grep the app log
+(`shot_<name>.png.app.log`) for `mcp_app_sandbox.`: `widget_frame_committed`
+means the host rendered and the driver missed it; `guest_load_failed` means a
+host was blocked; no `mcp_app_sandbox` lines at all, with the tool call in the
+rollout, means the host never tried (check the tool returned `_meta.ui`).
 
-Edison-Watch's harness, which this is ported from, does not assert on rendering
-for the same reason. Until a run renders, the tool-call leg is the part of each
-scenario that this tier proves.
+Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
+`shot_<name>.host.png` (the whole ChatGPT window, app inline in the chat).
 
 ## Sandbox gotchas already handled (do not re-discover)
 
@@ -352,6 +363,7 @@ scenario that this tier proves.
 | model shell call panics "bubblewrap is unavailable" | Codex sandboxes its shell with `bwrap` → `setup.sh` installs `bubblewrap` |
 | every launch after the first: "no CDP endpoint" | single-instance app; a leftover helper holds the profile lock → driver `pkill`s the install dir before and after each drive |
 | `/mcp` 401 | the server entry must send the seeded `X-API-KEY` header (`configure_chatgpt.sh`) |
+| app iframe not found though the app log shows `widget_frame_committed` | the app is in a `<webview>`, invisible to Playwright → driver connects through `cdp_webview_proxy.mjs` |
 | app iframe not found | assert only on an **app-returning** tool; the Settings app renders offline |
 | a script hangs | all waits are bounded (`curl --retry`, `TURN_TIMEOUT_MS`, `timeout 300`) |
 
@@ -365,6 +377,7 @@ scenario that this tier proves.
 | `up.sh` / `down.sh` | idempotent stack bring-up / teardown |
 | `configure_chatgpt.sh` | `$CODEX_HOME/config.toml` + model catalog (OpenRouter, GPT Luna, the `daysurface` server at `/mcp`) |
 | `pw_scenario.mjs` | the GUI driver (CDP, types the prompt, rendered-iframe DOM assertion, `interact`, `task_complete` wait) |
+| `cdp_webview_proxy.mjs` | CDP proxy that exposes the app's `<webview>` guest to Playwright as a page |
 | `mcp_probe.py` | assertion oracle - rendered iframe (`pw_result`) + tool calls (session rollout) |
 | `run_test.sh` / `run_all.sh` | drive + assert one / all scenarios |
 | `scenarios/settings_render.json` | the model opens the Settings app; assert it renders |
