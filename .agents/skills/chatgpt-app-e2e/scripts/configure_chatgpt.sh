@@ -43,6 +43,12 @@ model = "$OPENROUTER_MODEL"
 model_catalog_json = "$catalog"
 approval_policy = "never"
 
+# MCP Apps rendering is behind a Codex feature flag (\`codex features list\`:
+# enable_mcp_apps, "under development", off by default). Without it the app logs
+# the tool's ui:// resource in the rollout but shows the result as plain text.
+[features]
+enable_mcp_apps = true
+
 [model_providers.openrouter]
 name = "OpenRouter"
 base_url = "https://openrouter.ai/api/v1"

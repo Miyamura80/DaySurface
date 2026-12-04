@@ -24,7 +24,12 @@ from tests.test_template import slow_test
 _HARNESS = (
     Path(__file__).resolve().parents[1] / ".agents/skills/chatgpt-app-e2e/scripts"
 )
-_CHATGPT_BIN = Path("/usr/lib/chatgpt/ChatGPT")
+# setup.sh's two install modes (lib.sh's CHATGPT_INSTALL): extract into
+# ~/chatgpt-e2e/app (default) or apt into /usr/lib/chatgpt.
+_CHATGPT_BINS = [
+    Path.home() / "chatgpt-e2e/app/usr/lib/chatgpt/ChatGPT",
+    Path("/usr/lib/chatgpt/ChatGPT"),
+]
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_APPS_E2E") != "1",
@@ -35,10 +40,8 @@ pytestmark = pytest.mark.skipif(
 @slow_test
 def test_apps_e2e_scenarios():
     """Bring the stack up and run every scenario against the real ChatGPT app."""
-    if not _CHATGPT_BIN.exists():
-        pytest.skip(
-            f"ChatGPT app not installed at {_CHATGPT_BIN}; run {_HARNESS}/setup.sh first"
-        )
+    if not any(b.exists() for b in _CHATGPT_BINS):
+        pytest.skip(f"ChatGPT app not installed; run {_HARNESS}/setup.sh first")
     if not os.environ.get("OPENROUTER_API_KEY"):
         pytest.skip("OPENROUTER_API_KEY is not set; the app's agent runs on OpenRouter")
     subprocess.run(["bash", str(_HARNESS / "up.sh")], check=True)

@@ -36,7 +36,7 @@ cd .agents/skills/chatgpt-app-e2e/scripts   # or the symlink under .claude/skill
 export E2E_HOME="$HOME/chatgpt-e2e"         # working dir (default; override freely)
 export OPENROUTER_API_KEY=...               # in the cloud env, the proxy can inject it
 
-bash setup.sh                     # ONE TIME: download + apt-install the ChatGPT .deb (~500 MB)
+bash setup.sh                     # ONE TIME: download + extract the ChatGPT .deb (~500 MB; CHATGPT_INSTALL=apt for system-wide)
 bash up.sh                        # seed e2e DB + API key; start DaySurface; write the app's Codex config
 bash run_test.sh settings_render  # drive the GUI + assert -> PASS/FAIL, screenshot in $E2E_HOME
 bash run_all.sh                   # run every scenario, print a summary
@@ -100,8 +100,12 @@ Heavy tier - **not** in `make ci` (which stays Node/Electron-free):
   reachable; `setup.sh` preflights both. Refusals for `chat.openai.com` /
   `ab.chatgpt.com` in a proxy log are the app's own telemetry and harmless.
 - `OPENROUTER_API_KEY` set (or proxy-injected); `xvfb-run`, `node`, `uv`,
-  Playwright (the repo's, or the cloud image's global install), root or `sudo`
-  for the apt install.
+  Playwright (the repo's, or the cloud image's global install).
+- Install mode (`CHATGPT_INSTALL`, read by every script via `lib.sh`): `extract`
+  (default) unpacks the .deb into `$E2E_HOME/app` with no root, no postinst and no
+  apt repo, and needs the app's runtime libraries already present (`setup.sh`
+  checks with `ldd`; the cloud image has them). `apt` installs system-wide and
+  pulls them in as Depends - CI uses it.
 
 ## How the app runs without a login
 
@@ -315,6 +319,26 @@ prints says whether any child frame appeared at all. No child frames, with the
 tool call present in the rollout, means this app build rendered the result as
 text: a host capability gap, not a DaySurface regression.
 
+**Known state (app 26.1123.101703, codex 0.173.0-alpha.4.1, Claude Code cloud
+sandbox): the app does not mount the iframe.** Everything up to it works: the
+model calls the tool, the server returns `_meta.ui`, and the rollout records
+`"mcpAppResourceUri": "ui://daysurface/settings"`. The tool row then shows the
+JSON result. What was checked:
+
+- The app does support MCP Apps: it declares the `io.modelcontextprotocol/ui`
+  extension at `initialize` and forces `features.mcp_app_ui` on every thread.
+- Codex's own `enable_mcp_apps` flag (`codex features list`, "under development")
+  is set by `configure_chatgpt.sh`; it did not change the result on its own.
+- The app hosts app frames on `web-sandbox.oaiusercontent.com` (or a
+  `codex-sandbox:` scheme), and loads its feature gates from Statsig at
+  `ab.chatgpt.com`. The sandbox proxy refuses both, so gates fall back to their
+  defaults. The likeliest cause is one of these two; neither has been tested
+  with the host reachable, so which one (if either) is unconfirmed.
+
+Edison-Watch's harness, which this is ported from, does not assert on rendering
+for the same reason. Until a run renders, the tool-call leg is the part of each
+scenario that this tier proves.
+
 ## Sandbox gotchas already handled (do not re-discover)
 
 | Symptom | Cause → handled by |
@@ -322,6 +346,8 @@ text: a host capability gap, not a DaySurface regression.
 | `apt install ./chatgpt_amd64.deb` "held broken packages" | stale apt lists → `setup.sh` runs `apt-get update` first |
 | Playwright `_electron.launch` times out | this build ignores Playwright's Electron hooks → app started with `--remote-debugging-port`, Playwright `connectOverCDP` |
 | first launch shows "What type of work do you do?" | onboarding → driver clicks Skip until the composer appears |
+| "model picker does not show GPT Luna" though the shot shows it | the label paints after the composer, and the first text match is a hidden copy → driver waits on the first *visible* match |
+| app won't start: missing shared libraries | extract mode skips the .deb's Depends → `setup.sh` checks `ldd`; use `CHATGPT_INSTALL=apt` |
 | needs a display | `xvfb-run` per test; `--no-sandbox --disable-gpu` |
 | model shell call panics "bubblewrap is unavailable" | Codex sandboxes its shell with `bwrap` → `setup.sh` installs `bubblewrap` |
 | every launch after the first: "no CDP endpoint" | single-instance app; a leftover helper holds the profile lock → driver `pkill`s the install dir before and after each drive |
@@ -334,7 +360,7 @@ text: a host capability gap, not a DaySurface regression.
 | File | Role |
 |---|---|
 | `lib.sh` | paths/ports (`E2E_HOME`, `CHATGPT_BIN`, `CODEX_BIN`, `CODEX_HOME`, `CDP_PORT`) + bounded-wait/`setsid` helpers |
-| `setup.sh` | one-time provisioning: download + apt-install the official .deb, `bubblewrap` |
+| `setup.sh` | one-time provisioning: download + extract (or apt-install) the official .deb |
 | `seed.py` | create the e2e SQLite schema + one API key; prints the raw key |
 | `up.sh` / `down.sh` | idempotent stack bring-up / teardown |
 | `configure_chatgpt.sh` | `$CODEX_HOME/config.toml` + model catalog (OpenRouter, GPT Luna, the `daysurface` server at `/mcp`) |

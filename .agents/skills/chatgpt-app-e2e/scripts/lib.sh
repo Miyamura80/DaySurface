@@ -24,7 +24,11 @@ mkdir -p "$E2E_HOME"
 # the ChatGPT desktop app (official .deb, installed by setup.sh) and its bundled Codex.
 # The app and `codex` share CODEX_HOME: config.toml (written by configure_chatgpt.sh)
 # and sessions/**.jsonl, the per-turn rollout mcp_probe.py reads the tool calls from.
-: "${CHATGPT_DIR:=/usr/lib/chatgpt}"
+: "${CHATGPT_INSTALL:=extract}"   # extract: no root, into $E2E_HOME/app | apt: system-wide
+if [ -z "${CHATGPT_DIR:-}" ]; then
+  if [ "$CHATGPT_INSTALL" = apt ]; then CHATGPT_DIR=/usr/lib/chatgpt
+  else CHATGPT_DIR="$E2E_HOME/app/usr/lib/chatgpt"; fi
+fi
 : "${CHATGPT_BIN:=$CHATGPT_DIR/ChatGPT}"
 : "${CODEX_BIN:=$CHATGPT_DIR/resources/codex}"
 : "${CODEX_HOME:=$HOME/.codex}"
@@ -55,7 +59,7 @@ if [ -z "${PLAYWRIGHT:-}" ]; then
 fi
 : "${PLAYWRIGHT:=playwright}"
 
-export SCRIPT_DIR E2E_HOME REPO CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME \
+export SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME \
        SCENARIO_DIR E2E_DB BACKEND_DB_URI E2E_USER_ID API_KEY_FILE CDP_PORT \
        SRV_PORT SRV_URL MCP_URL PLAYWRIGHT
 

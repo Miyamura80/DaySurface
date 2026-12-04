@@ -16,6 +16,8 @@ jobs:
   apps_e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CHATGPT_INSTALL: apt
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +53,8 @@ jobs:
         run: uv sync
 
       - name: Install the ChatGPT desktop app (official .deb)
+        # apt mode (job env): the runner lacks the app's runtime libraries, which
+        # apt pulls in as the .deb's Depends.
         run: bash .agents/skills/chatgpt-app-e2e/scripts/setup.sh
 
       - name: Run MCP-App e2e scenarios (guarded pytest entry)

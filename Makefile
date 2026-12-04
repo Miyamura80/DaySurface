@@ -164,7 +164,7 @@ mcp_conformance: check_uv ## Run MCPJam apps + protocol conformance against the 
 
 APPS_E2E := .agents/skills/chatgpt-app-e2e/scripts
 test_apps_e2e: ## L4 MCP-App e2e: drive the real ChatGPT desktop app as an MCP client (needs one-time setup + OPENROUTER_API_KEY; NOT in make ci)
-	@test -x /usr/lib/chatgpt/ChatGPT || { \
+	@bash -c 'source $(APPS_E2E)/lib.sh && test -x "$$CHATGPT_BIN"' || { \
 		echo "$(YELLOW)⚠️  ChatGPT app not installed yet. Run once: bash $(APPS_E2E)/setup.sh$(RESET)"; \
 		echo "$(YELLOW)   (needs persistent.oaistatic.com + openrouter.ai reachable; ~500 MB)$(RESET)"; exit 1; }
 	@test -n "$$OPENROUTER_API_KEY" || { echo "$(RED)OPENROUTER_API_KEY is not set (the app's agent runs on OpenRouter)$(RESET)"; exit 1; }

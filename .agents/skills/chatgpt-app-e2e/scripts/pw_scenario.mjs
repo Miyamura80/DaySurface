@@ -261,7 +261,9 @@ try {
   }
   await win.getByText("New chat", { exact: true }).first().click({ timeout: 10000 }).catch(() => {});
   await box.waitFor({ timeout: 30000 });
-  const model = await win.getByText("GPT Luna", { exact: false }).first().isVisible().catch(() => false);
+  // The picker label paints after the composer, so wait for it rather than sample it.
+  const model = await win.getByText("GPT Luna", { exact: false }).filter({ visible: true }).first()
+    .waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
   if (!model) throw new Error("model picker does not show GPT Luna - rerun configure_chatgpt.sh");
 
   startRecording();
