@@ -24,6 +24,9 @@ mkdir -p "$E2E_HOME"
 # the ChatGPT desktop app (official .deb, installed by setup.sh) and its bundled Codex.
 # The app and `codex` share CODEX_HOME: config.toml (written by configure_chatgpt.sh)
 # and sessions/**.jsonl, the per-turn rollout mcp_probe.py reads the tool calls from.
+# Isolated under $E2E_HOME by default so a run never touches a developer's real
+# ~/.codex (config.toml would be overwritten, and the app appends its own entries).
+# The app honors CODEX_HOME from its environment; pw_scenario.mjs launches it with this one.
 : "${CHATGPT_INSTALL:=extract}"   # extract: no root, into $E2E_HOME/app | apt: system-wide
 if [ -z "${CHATGPT_DIR:-}" ]; then
   if [ "$CHATGPT_INSTALL" = apt ]; then CHATGPT_DIR=/usr/lib/chatgpt
@@ -31,7 +34,7 @@ if [ -z "${CHATGPT_DIR:-}" ]; then
 fi
 : "${CHATGPT_BIN:=$CHATGPT_DIR/ChatGPT}"
 : "${CODEX_BIN:=$CHATGPT_DIR/resources/codex}"
-: "${CODEX_HOME:=$HOME/.codex}"
+: "${CODEX_HOME:=$E2E_HOME/codex-home}"
 : "${SCENARIO_DIR:=$SCRIPT_DIR/scenarios}"
 
 # e2e SQLite DB for the DaySurface server + the fixed user the API key belongs to

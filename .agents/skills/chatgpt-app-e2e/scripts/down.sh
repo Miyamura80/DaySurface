@@ -9,6 +9,12 @@ for p in "$CHATGPT_DIR/" 'xvfb-run' 'Xvfb' 'daysurface-serve'; do
   pkill -9 -f "$p" 2>/dev/null || true
 done
 log "stopped test services (server/ChatGPT app/xvfb)"
+# Only set when CODEX_HOME was overridden to a home that already held a config
+# (configure_chatgpt.sh backs it up once); the default isolated home never has one.
+if [ -e "$CODEX_HOME/config.toml.pre-e2e" ]; then
+  mv -f "$CODEX_HOME/config.toml.pre-e2e" "$CODEX_HOME/config.toml"
+  log "restored $CODEX_HOME/config.toml from its pre-e2e backup"
+fi
 if [ "${1:-}" = "--reset" ]; then
   rm -f "$E2E_DB" "$API_KEY_FILE"
   log "reset: dropped e2e DB + cached API key (re-run up.sh to reseed + reconfigure)"

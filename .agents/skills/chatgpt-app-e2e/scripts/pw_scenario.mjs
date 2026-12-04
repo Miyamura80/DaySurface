@@ -21,7 +21,6 @@
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { startWebviewProxy } from "./cdp_webview_proxy.mjs";
 
@@ -36,7 +35,10 @@ const PORT = process.env.CDP_PORT || "9333";
 // a proxy that relabels it as a page (cdp_webview_proxy.mjs). Needs `ws`.
 const WS_MODULE = process.env.WS_MODULE || "ws";
 const TURN_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS || 180000);
-const SESSIONS = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
+// Isolated Codex home (lib.sh default), never the developer's ~/.codex. The app is
+// launched with it in its env, so its config and rollouts both land here.
+const CODEX_HOME = process.env.CODEX_HOME || path.join(E2E_HOME, "codex-home");
+const SESSIONS = path.join(CODEX_HOME, "sessions");
 const scenarioPath = process.argv[2];
 const shot = process.argv[3];
 const sc = JSON.parse(readFileSync(scenarioPath, "utf8"));
@@ -213,7 +215,7 @@ const app = spawn(BIN, [
   "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
   `--remote-debugging-port=${PORT}`, "--window-size=1400,900",
 ], {
-  env: { ...process.env, LIBGL_ALWAYS_SOFTWARE: "1" }, detached: true,
+  env: { ...process.env, CODEX_HOME, LIBGL_ALWAYS_SOFTWARE: "1" }, detached: true,
   // The app's own log, for when a launch never opens its CDP port.
   stdio: ["ignore", ...Array(2).fill(openSync(`${shot || path.join(E2E_HOME, name)}.app.log`, "w"))],
 });
@@ -256,13 +258,23 @@ try {
   if (!win) throw new Error("app window never opened");
   await win.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
 
-  // First launch walks through onboarding ("What type of work do you do?", "Import
-  // work from other AI apps"); each screen has a Skip. Later launches go straight in.
+  // First launch in a fresh CODEX_HOME walks through onboarding: "Which best
+  // describes your work?" (no Skip: pick a role, Continue), a "Skip setup?" dialog
+  // ("Go to ChatGPT"), "Import work from other AI apps" (Skip). The state persists
+  // in CODEX_HOME, so later launches go straight in.
   const box = win.locator('[contenteditable="true"], textarea').first();
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
     if (await box.isVisible().catch(() => false)) break;
+    const go = win.getByText("Go to ChatGPT", { exact: true }).first();
     const skip = win.getByText("Skip", { exact: true }).first();
-    if (await skip.isVisible().catch(() => false)) await skip.click();
+    if (await go.isVisible().catch(() => false)) await go.click();
+    else if (await skip.isVisible().catch(() => false)) await skip.click();
+    else {
+      const role = win.getByText("Operations", { exact: true }).first();
+      if (await role.isVisible().catch(() => false)) await role.click();
+      const cont = win.getByRole("button", { name: "Continue", exact: true }).first();
+      if (await cont.isEnabled({ timeout: 1000 }).catch(() => false)) await cont.click().catch(() => {});
+    }
     await win.waitForTimeout(2500);
   }
   await win.getByText("New chat", { exact: true }).first().click({ timeout: 10000 }).catch(() => {});

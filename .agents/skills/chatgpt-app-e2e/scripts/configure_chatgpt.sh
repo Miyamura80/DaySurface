@@ -36,8 +36,18 @@ json.dump({"models": [luna]}, open(out, "w"), indent=1)
 PY
 [ -s "$catalog" ] || { echo "FATAL: could not build the model catalog from $CODEX_BIN"; exit 1; }
 
+# CODEX_HOME defaults to the isolated $E2E_HOME/codex-home (lib.sh). If it was
+# overridden to a home holding a config this script did not write (e.g. a real
+# ~/.codex), keep a one-time backup first; an existing backup is never overwritten.
+cfg="$CODEX_HOME/config.toml"
+marker="# written by chatgpt-app-e2e configure_chatgpt.sh"
+if [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker" && [ ! -e "$cfg.pre-e2e" ]; then
+  cp -p "$cfg" "$cfg.pre-e2e" && echo "backed up existing $cfg -> $cfg.pre-e2e"
+fi
+
 # The API key goes in a header the /mcp mount checks (X-API-KEY), not in the URL.
-cat > "$CODEX_HOME/config.toml" <<TOML
+cat > "$cfg" <<TOML
+$marker
 model_provider = "openrouter"
 model = "$OPENROUTER_MODEL"
 model_catalog_json = "$catalog"
@@ -61,5 +71,5 @@ http_headers = { "X-API-KEY" = "$API_KEY" }
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 300
 TOML
-chmod 600 "$CODEX_HOME/config.toml"
+chmod 600 "$cfg"
 echo "configured: ChatGPT app -> OpenRouter $OPENROUTER_MODEL; MCP daysurface -> $MCP_URL"

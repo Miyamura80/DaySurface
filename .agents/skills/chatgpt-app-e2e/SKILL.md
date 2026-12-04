@@ -109,8 +109,17 @@ Heavy tier - **not** in `make ci` (which stays Node/Electron-free):
 
 ## How the app runs without a login
 
+`CODEX_HOME` defaults to an isolated `$E2E_HOME/codex-home` (`lib.sh`), so a run
+never touches a developer's real `~/.codex`: the app honors `CODEX_HOME` from its
+environment (verified: its config edits, state DBs and `sessions/` rollouts all
+land there), and `pw_scenario.mjs` launches it with that value. Overriding
+`CODEX_HOME` to a home that already holds a config is still safe:
+`configure_chatgpt.sh` backs it up once to `config.toml.pre-e2e` (an existing
+backup is never overwritten) and `down.sh` moves it back.
+
 `configure_chatgpt.sh` (run by `up.sh`) writes `$CODEX_HOME/config.toml` - the app
-and its bundled `codex` share it: an `openrouter` model provider
+and its bundled `codex` share it (the app also appends its own entries, e.g.
+`[mcp_servers.node_repl]`): an `openrouter` model provider
 (`wire_api = "responses"`), the `daysurface` MCP server at `$MCP_URL` with the
 seeded key in an `X-API-KEY` header and tool approvals off, and a one-model
 `model_catalog_json`. Read the script for the why of each catalog edit; the two
@@ -356,7 +365,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 |---|---|
 | `apt install ./chatgpt_amd64.deb` "held broken packages" | stale apt lists → `setup.sh` runs `apt-get update` first |
 | Playwright `_electron.launch` times out | this build ignores Playwright's Electron hooks → app started with `--remote-debugging-port`, Playwright `connectOverCDP` |
-| first launch shows "What type of work do you do?" | onboarding → driver clicks Skip until the composer appears |
+| first launch in a fresh `CODEX_HOME` shows "Which best describes your work?" | onboarding (state lives in `CODEX_HOME`) → driver picks a role + Continue, then "Go to ChatGPT" / Skip until the composer appears |
 | "model picker does not show GPT Luna" though the shot shows it | the label paints after the composer, and the first text match is a hidden copy → driver waits on the first *visible* match |
 | app won't start: missing shared libraries | extract mode skips the .deb's Depends → `setup.sh` checks `ldd`; use `CHATGPT_INSTALL=apt` |
 | needs a display | `xvfb-run` per test; `--no-sandbox --disable-gpu` |
@@ -371,7 +380,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 
 | File | Role |
 |---|---|
-| `lib.sh` | paths/ports (`E2E_HOME`, `CHATGPT_BIN`, `CODEX_BIN`, `CODEX_HOME`, `CDP_PORT`) + bounded-wait/`setsid` helpers |
+| `lib.sh` | paths/ports (`E2E_HOME`, `CHATGPT_BIN`, `CODEX_BIN`, `CODEX_HOME` (default `$E2E_HOME/codex-home`), `CDP_PORT`) + bounded-wait/`setsid` helpers |
 | `setup.sh` | one-time provisioning: download + extract (or apt-install) the official .deb |
 | `seed.py` | create the e2e SQLite schema + one API key; prints the raw key |
 | `up.sh` / `down.sh` | idempotent stack bring-up / teardown |

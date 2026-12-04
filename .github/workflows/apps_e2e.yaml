@@ -74,5 +74,5 @@ jobs:
             ~/chatgpt-e2e/*.log
             ~/chatgpt-e2e/test_*.out
             ~/chatgpt-e2e/pw_result_*.json
-            ~/.codex/sessions/**/*.jsonl
+            ~/chatgpt-e2e/codex-home/sessions/**/*.jsonl
           if-no-files-found: ignore
