@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Shared helpers + paths for the Goose-GUI e2e harness (DaySurface edition).
-# Ported from Edison-Watch's goose-gui-e2e skill; adapted to test THIS repo's
-# MCP Apps (the ui:// iframe dashboards) rendered inside the real Goose desktop.
+# Shared helpers + paths for the ChatGPT-app e2e harness (DaySurface edition).
+# Ported from Edison-Watch's chatgpt-app-e2e skill; adapted to test THIS repo's
+# MCP Apps (the ui:// iframe dashboards) rendered inside the real ChatGPT desktop app.
 #
 # Encodes the hard-won sandbox lessons so callers never re-hit them:
 #   - NEVER an unbounded curl (the 1-hour-hang class): every wait is bounded.
@@ -10,27 +10,25 @@
 #
 # Paths are parameterized around two roots so this is portable to any session:
 #   SCRIPT_DIR : where these scripts live (the skill's scripts/ dir)
-#   E2E_HOME   : working dir for the heavy/ephemeral stuff (goose build, logs, shots,
-#                the e2e SQLite DB). Default: $HOME/goose-e2e - override with `export E2E_HOME=...`.
-# The Goose build under $E2E_HOME/goose_src is repo-agnostic and shared with any
-# other goose-gui-e2e harness on the machine (e.g. Edison's) - setup.sh is idempotent.
+#   E2E_HOME   : working dir for the ephemeral stuff (the .deb, logs, shots, the
+#                e2e SQLite DB). Default: $HOME/chatgpt-e2e - override with `export E2E_HOME=...`.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-: "${E2E_HOME:=$HOME/goose-e2e}"
+: "${E2E_HOME:=$HOME/chatgpt-e2e}"
 mkdir -p "$E2E_HOME"
 
 # The repo under test (DaySurface). Two levels up from scripts/ is the skill
 # dir; the repo root is wherever the skill is checked out. Resolve it robustly.
 : "${REPO:=$(cd "$SCRIPT_DIR/../../../.." && pwd)}"
 
-# derived paths (Goose build shared with any other goose-gui-e2e harness)
-: "${GOOSE_SRC:=$E2E_HOME/goose_src}"
-: "${DESK:=$GOOSE_SRC/ui/desktop}"
-: "${ELECTRON_BIN:=$GOOSE_SRC/ui/node_modules/electron/dist/electron}"
-: "${GOOSE_BINARY:=$GOOSE_SRC/target/debug/goose}"
+# the ChatGPT desktop app (official .deb, installed by setup.sh) and its bundled Codex.
+# The app and `codex` share CODEX_HOME: config.toml (written by configure_chatgpt.sh)
+# and sessions/**.jsonl, the per-turn rollout mcp_probe.py reads the tool calls from.
+: "${CHATGPT_DIR:=/usr/lib/chatgpt}"
+: "${CHATGPT_BIN:=$CHATGPT_DIR/ChatGPT}"
+: "${CODEX_BIN:=$CHATGPT_DIR/resources/codex}"
+: "${CODEX_HOME:=$HOME/.codex}"
 : "${SCENARIO_DIR:=$SCRIPT_DIR/scenarios}"
-: "${CURRENT_SCENARIO:=$E2E_HOME/current_scenario.json}"
-: "${TOOLCALL_LOG:=$E2E_HOME/toolcalls.jsonl}"
 
 # e2e SQLite DB for the DaySurface server + the fixed user the API key belongs to
 : "${E2E_DB:=$E2E_HOME/daysurface_e2e.db}"
@@ -41,15 +39,25 @@ mkdir -p "$E2E_HOME"
 # ports / hosts. NB: these leak into `uv run` for the DaySurface server + seed, and
 # pydantic-settings is case-insensitive - so an env var named SERVER/HOST/PORT/GMAIL
 # would be misread as a config field and crash boot. Keep the SRV_ prefix.
-: "${VITE_PORT:=5173}"       # Goose desktop dev renderer (Electron loads this)
-: "${MOCK_PORT:=8410}"       # scenario-engine mock LLM (OpenAI-compatible)
+: "${CDP_PORT:=9333}"        # the app's --remote-debugging-port (Playwright attaches here)
 : "${SRV_PORT:=8080}"        # DaySurface's FastAPI + /mcp mount (daysurface-serve default)
 : "${SRV_URL:=http://127.0.0.1:$SRV_PORT}"
 : "${MCP_URL:=$SRV_URL/mcp}"
 
-export SCRIPT_DIR E2E_HOME REPO GOOSE_SRC DESK ELECTRON_BIN GOOSE_BINARY \
-       SCENARIO_DIR CURRENT_SCENARIO TOOLCALL_LOG E2E_DB BACKEND_DB_URI E2E_USER_ID \
-       API_KEY_FILE VITE_PORT MOCK_PORT SRV_PORT SRV_URL MCP_URL
+# Playwright for pw_scenario.mjs: the repo's own install when there is one, else
+# the sandbox's global one (the cloud image ships it; `require('playwright')`
+# resolves from any directory there).
+if [ -z "${PLAYWRIGHT:-}" ]; then
+  for cand in "$REPO/node_modules/playwright/index.js" \
+              "$(npm root -g 2>/dev/null)/playwright/index.js"; do
+    [ -f "$cand" ] && { PLAYWRIGHT="$cand"; break; }
+  done
+fi
+: "${PLAYWRIGHT:=playwright}"
+
+export SCRIPT_DIR E2E_HOME REPO CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME \
+       SCENARIO_DIR E2E_DB BACKEND_DB_URI E2E_USER_ID API_KEY_FILE CDP_PORT \
+       SRV_PORT SRV_URL MCP_URL PLAYWRIGHT
 
 log(){ echo "[$(printf '%(%H:%M:%S)T' -1)] $*"; }
 

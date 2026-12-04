@@ -1,52 +1,53 @@
 ---
-name: goose-gui-e2e
-description: Drive the real Goose desktop GUI (Electron) as an MCP client via Playwright to end-to-end test DaySurface's MCP Apps - asserting the ui:// iframe actually renders and round-trips in a real host. Use to run, add, or debug MCP-App e2e scenarios.
+name: chatgpt-app-e2e
+description: Drive the real ChatGPT desktop app (Linux) as an MCP client, on GPT Luna via OpenRouter with no ChatGPT login, to end-to-end test DaySurface's MCP Apps - asserting the ui:// iframe renders and round-trips in a real host.
 ---
 
-# Goose-GUI end-to-end testing of the MCP Apps
+# ChatGPT-app end-to-end testing of the MCP Apps
 
-Goose (Block's open-source agent, an Agentic AI Foundation reference MCP client)
-renders MCP Apps natively - it fetches a tool's `ui://` resource and mounts the
-HTML in a sandboxed iframe. This skill stands up the **real Goose desktop app**
-(Electron), wires **DaySurface's `/mcp` mount** into it as a streamable-HTTP
-extension, drives a chat scenario with **Playwright-Electron** (DOM selectors, no
-pixel coordinates), and decides PASS/FAIL from two records the mock LLM cannot
-fake: the **rendered iframe DOM** and the **tool-call round-trip log**.
+Stands up the **official ChatGPT desktop app** (Linux .deb), whose built-in Codex
+agent runs on **GPT Luna through OpenRouter** (`OPENROUTER_API_KEY`, no ChatGPT
+login), with **DaySurface's `/mcp` mount** wired in as a streamable-HTTP MCP server.
+A short, human prompt is typed into the real GUI; Playwright drives it over CDP and
+decides PASS/FAIL from two records the model cannot fake: the **rendered iframe
+DOM** and the **tool calls in the Codex session rollout** the turn wrote.
 
 This closes the L4 "rendered iframe in a real host" gap from issue #37 - the layer
 `tests/test_mcp_e2e.py` (wire) and the per-app vitest (component) deliberately
-don't cover. It's ported from Edison-Watch's `goose-gui-e2e` harness; the Goose
-build under `$E2E_HOME/goose_src` is repo-agnostic and shared with it.
+don't cover. It's ported from Edison-Watch's `chatgpt-app-e2e` harness, which
+replaced its Goose-GUI one; this repo's tier followed.
 
 ```
-   scenario (JSON: prompt + tool plan + expect)
-        │  Playwright-Electron drives the DOM
-        ▼
-   mock LLM ──emits webhook_settings──► Goose desktop GUI ──/mcp──► DaySurface server
-   (scenario engine)                    (Electron, real)            (MCPServer + enhancer
-        ▲                                     │  renders ui://       attaches ui://daysurface/settings)
-        │                                     ▼
-        └──────────────────────────  sandboxed iframe (Settings app)
-                                             │
-                     assert: iframe DOM (pw_result) + tool round-trip (toolcalls.jsonl)
+  scenario JSON ──short human prompt──► ChatGPT app (Codex agent, Linux .deb)
+                                              │ GPT Luna via openrouter.ai (no login)
+                                              ▼
+                                       DaySurface /mcp ──► enhancer attaches ui://daysurface/…
+                                              │
+  Playwright over CDP: types, finds the       ▼
+  app iframe, drives `interact`,       sandboxed iframe (Settings / Inbox / Signer app)
+  waits for Codex's `task_complete`           │
+              assert: iframe DOM (pw_result) + tool calls ($CODEX_HOME/sessions/**.jsonl)
 ```
 
 ## Quickstart
 
 ```bash
-cd .agents/skills/goose-gui-e2e/scripts     # or the symlink under .claude/skills/
-export E2E_HOME="$HOME/goose-e2e"           # working dir (default; override freely)
+cd .agents/skills/chatgpt-app-e2e/scripts   # or the symlink under .claude/skills/
+export E2E_HOME="$HOME/chatgpt-e2e"         # working dir (default; override freely)
+export OPENROUTER_API_KEY=...               # in the cloud env, the proxy can inject it
 
-bash setup.sh                # ONE TIME: build goose + Electron + bundles (~6-8 min). Idempotent.
-bash up.sh                   # seed e2e DB + API key; start DaySurface server + mock + vite (idempotent)
-bash run_test.sh settings_render   # drive the GUI + assert -> PASS/FAIL, screenshot in $E2E_HOME
-bash run_all.sh              # run every scenario, print a summary
-bash down.sh                 # stop test services  (down.sh --reset also drops the e2e DB + key)
+bash setup.sh                     # ONE TIME: download + apt-install the ChatGPT .deb (~500 MB)
+bash up.sh                        # seed e2e DB + API key; start DaySurface; write the app's Codex config
+bash run_test.sh settings_render  # drive the GUI + assert -> PASS/FAIL, screenshot in $E2E_HOME
+bash run_all.sh                   # run every scenario, print a summary
+bash down.sh                      # stop test services  (down.sh --reset also drops the e2e DB + key)
 ```
 
 `make test_apps_e2e` runs `up.sh && run_all.sh`. Each `run_test.sh` writes a
-screenshot of the real Goose GUI (with the Settings app rendered) to
-`$E2E_HOME/shot_<scenario>.png`.
+screenshot of the real app (with the MCP App rendered) to
+`$E2E_HOME/shot_<scenario>.png`. Set `VIDEO_DIR=<dir>` to film the Xvfb screen to
+`<dir>/<scenario>.mp4` (ffmpeg `x11grab`; filming starts at the ready composer and
+holds 3 s on the result).
 
 ## Reporting a run (required)
 
@@ -55,9 +56,10 @@ host. `run_all.sh`'s `7 passed, 0 failed` does not show that - it shows that a
 script agreed with itself. So a run is only reported when the work is laid out in
 this shape:
 
-1. **State the run's provenance first**, in one line: mock or real LLM, whether
-   `setup.sh` rebuilt or reused the Goose/Electron build, and the pinned Electron
-   version. A verdict with no provenance can't be reproduced or trusted.
+1. **State the run's provenance first**, in one line: the ChatGPT app version
+   (`dpkg-query -W chatgpt`), the bundled `codex --version`, and the OpenRouter
+   model (`$OPENROUTER_MODEL`). A verdict with no provenance can't be reproduced
+   or trusted.
 2. **A scenario table**, one row per scenario, in run order, with these columns:
    *Scenario* · *What the GUI is driven to do* · *What proves it* (iframe DOM,
    round-trip log, or both) · *Verdict*. Naming the proof is what separates this
@@ -73,14 +75,15 @@ this shape:
    state, since that is the leg the screenshot is evidence for.
 4. **Failures keep more evidence, not less.** A FAIL still gets its screenshot and
    label, plus `mcp_probe.py`'s reason line and the relevant `pw_scenario.mjs` /
-   `toolcalls.jsonl` excerpt. Never summarize a failure as a count.
+   session-rollout excerpt (`python3 mcp_probe.py calls <session>`; the path is
+   in `pw_result_<name>.json`). Never summarize a failure as a count.
 5. **Report what was skipped.** If a scenario didn't run - stack down, seed
    missing, deliberately excluded - say so explicitly next to the ones that did.
    A table that silently omits a scenario reads as full coverage when it wasn't.
 
 ## Where this runs in the suite
 
-Heavy tier - **not** in `make ci` (which stays Node/Rust/Electron-free):
+Heavy tier - **not** in `make ci` (which stays Node/Electron-free):
 
 - **Local / make:** `make test_apps_e2e` (after the one-time `setup.sh`).
 - **Full pytest suite:** `tests/test_apps_e2e.py` is a collectable member, **skipped
@@ -88,19 +91,31 @@ Heavy tier - **not** in `make ci` (which stays Node/Rust/Electron-free):
   tests/test_apps_e2e.py --no-cov`). It shells out to `up.sh` + `run_all.sh`.
   (`--no-cov` keeps a single-file run from tripping `pytest.ini`'s coverage gate.)
 - **CI:** `.github/workflows/apps_e2e.yaml` - `workflow_dispatch` + weekly cron. It
-  builds Goose via `setup.sh` (open egress, so the allowlist preconditions below
-  don't apply on GitHub runners) and runs the guarded pytest entry.
+  installs the app via `setup.sh` and runs the guarded pytest entry, with the
+  `OPENROUTER_API_KEY` repository secret.
 
-## Preconditions (verify before setup)
+## Preconditions
 
-- **GitHub release-asset host on the network allowlist.** Electron's binary is the
-  official GitHub release asset. `github.com` 302-redirects to
-  `release-assets.githubusercontent.com` (Azure-backed) for the actual bytes, so in
-  the environment's **Network access → Custom**, add both `github.com` and
-  `release-assets.githubusercontent.com` (keep the default package-manager list
-  checked). `setup.sh` preflights this and fails loudly if it's missing.
-- Sandbox provides: `cargo`, `pnpm`/`node`, `bun`, `uv`, `xvfb-run`. `setup.sh`
-  needs no egress-blocked paths - it uses `git clone` + the official release assets.
+- Network: `persistent.oaistatic.com` (the .deb) and `openrouter.ai` (the model)
+  reachable; `setup.sh` preflights both. Refusals for `chat.openai.com` /
+  `ab.chatgpt.com` in a proxy log are the app's own telemetry and harmless.
+- `OPENROUTER_API_KEY` set (or proxy-injected); `xvfb-run`, `node`, `uv`,
+  Playwright (the repo's, or the cloud image's global install), root or `sudo`
+  for the apt install.
+
+## How the app runs without a login
+
+`configure_chatgpt.sh` (run by `up.sh`) writes `$CODEX_HOME/config.toml` - the app
+and its bundled `codex` share it: an `openrouter` model provider
+(`wire_api = "responses"`), the `daysurface` MCP server at `$MCP_URL` with the
+seeded key in an `X-API-KEY` header and tool approvals off, and a one-model
+`model_catalog_json`. Read the script for the why of each catalog edit; the two
+that bite:
+
+| Without it | What happens |
+|---|---|
+| the catalog | the picker silently swaps in the app's default model |
+| `tool_mode = None` | code mode calls MCP tools through a meta-tool by Codex-internal names, so the tool under test never appears by name |
 
 ## How a scenario works
 
@@ -108,9 +123,8 @@ A scenario is JSON in `scripts/scenarios/<name>.json`:
 
 ```json
 {
-  "prompt": "Open my settings.",
+  "prompt": "open my daysurface settings",
   "plan": [ { "match": "webhook_settings" } ],
-  "final": "Opened your settings.",
   "app_uri": "ui://daysurface/settings",
   "expect": {
     "tool_called": "webhook_settings",
@@ -121,17 +135,20 @@ A scenario is JSON in `scripts/scenarios/<name>.json`:
 }
 ```
 
-- `prompt` - the user message typed into Goose.
-- `plan` - the tool-call sequence the **mock** emits. `match` is a substring of
-  the tool name Goose offers (Goose may namespace extension tools, so substring
-  not exact). A plan step may carry `"args"` (e.g. `{"match": "gmail_get_thread",
-  "args": {"thread_id": "t-1001"}}`) which the mock passes through as the tool
-  call's arguments. Pick an **app-returning** tool: `webhook_settings` →
-  `ui://daysurface/settings` renders offline with zero external deps, and
-  `gmail_get_thread` → `ui://daysurface/gmail_inbox` renders offline **because the
-  stack sets `GMAIL_FAKE_BACKEND=1`** (see below).
+- `prompt` - typed verbatim into the app. Keep it short and low-effort, the way a
+  person asks, never a step list - but it must carry anything the tool needs that
+  the model can't discover (a thread id, a doc id, a signature position): the
+  model, not the scenario, chooses the call and its arguments.
+- `plan` - the call the prompt should lead to, with the arguments the fixtures
+  expect. Documentation for whoever edits the scenario; nothing replays it. Pick an
+  **app-returning** tool: `webhook_settings` → `ui://daysurface/settings` renders
+  offline with zero external deps, and `gmail_get_thread` →
+  `ui://daysurface/gmail_inbox` renders offline **because the stack sets
+  `GMAIL_FAKE_BACKEND=1`** (see below).
 - `expect` - checked by `mcp_probe.py`: `tool_called` + `round_trip` (from the
-  tool-call log) and `app_rendered` + `dom_contains` (from the rendered iframe).
+  session rollout, substring-matched, so `webhook_settings` matches however the
+  build spells the server-qualified name) and `app_rendered` + `dom_contains`
+  (from the rendered iframe).
 - `seed` (optional) - a script in `scripts/` that `run_test.sh` runs before
   driving, for scenarios needing a fixture row the shared seed doesn't create
   (the `pdf_sign_*` scenarios use `seed_pdf_doc.py` for the `e2e-nda-doc` PDF).
@@ -189,8 +206,8 @@ iframe after it renders, exercising a **user-initiated** server round-trip (the
 (`pdf_sign_ceremony` uses both - a typed name plus a consent box). `click` takes
 either a `"selector"` or a `"text"` substring.
 
-The iframe's `callServerTool` goes **app → Goose → `/mcp` directly, bypassing the
-mock LLM**, so this round-trip never appears in the tool-call log - the re-rendered
+The iframe's `callServerTool` goes **app → host → `/mcp` directly, bypassing the
+model**, so this round-trip need not appear in the session rollout - the re-rendered
 DOM (`expect_dom_contains`, here the returned signing secret) is the only proof,
 and only the server's real response can produce it. For post-interaction DOM that
 plain text can't see, `interact` also accepts `"expect_selectors": ["css", ...]` -
@@ -263,67 +280,76 @@ when it is needed. It throws rather than returning a detached handle - every DOM
 read is `.catch()`-guarded, so a dead handle would degrade into a silent "did not
 re-render" and get blamed on the server.
 
-## Why the mock cannot fake a PASS
+## Why a PASS can't be faked
 
-The mock only follows the plan and returns canned narration; it never inspects
-tool results. The verdict is computed by `mcp_probe.py` from two records the mock
-doesn't control:
-- **the rendered iframe** - `pw_scenario.mjs` frameLocators into the real Goose
-  DOM and asserts the Settings app's text. The iframe only exists if the server
-  returned the app resource and Goose fetched + mounted it - a full round-trip.
-- **the tool-call log** - the calls Goose actually issued to `/mcp` and the
-  results the server returned.
+The model only writes a reply; the verdict is computed by `mcp_probe.py` from two
+records it doesn't control:
+- **the rendered iframe** - `pw_scenario.mjs` locates the app iframe among the
+  real app's frames and asserts its text. The iframe only exists if the server
+  returned the app resource and the host fetched + mounted it - a full round-trip.
+- **the session rollout** - the MCP calls the app's Codex agent actually issued to
+  `/mcp` and the results the server returned, as Codex logged them.
 
 Two gates stop a no-op run from passing on stale data:
 - **Drive must render.** `pw_scenario.mjs` exits non-zero unless the app iframe
   rendered with the expected DOM; `run_test.sh` checks it (`PIPESTATUS[0]`).
-- **Log must be new.** `run_test.sh` snapshots the tool-call-log line count before
-  driving; `mcp_probe.py` FAILs if no new entries were appended for this run.
+- **Records must be new.** `run_test.sh` deletes the scenario's old
+  `pw_result_<name>.json` before driving, and `pw_scenario.mjs` snapshots the
+  session files before sending the prompt and records only the one this turn
+  created; `mcp_probe.py` FAILs when there is none.
 
-## Mock vs. real LLM
+## A real model can take another path
 
-- **Mock (default):** deterministic, offline, CI-friendly. `configure_goose.sh mock`.
-- **Real LLM:** `configure_goose.sh real anthropic $KEY` (model via `$GOOSE_REAL_MODEL`).
-  The agent decides tool calls from the `prompt`; requires an API key **and** the
-  provider host on the allowlist. The render/round-trip assertions are unchanged.
+GPT Luna decides the calls, so a run can fail without a DaySurface bug: it may
+search the inbox before opening the thread, ask a clarifying question instead of
+acting, or pass different arguments than `plan` lists. Read the rollout
+(`python3 mcp_probe.py calls <session>`) before filing a failure as a server or
+app bug. If the model keeps missing, put the missing fact in the prompt rather
+than turning the prompt into instructions.
+
+## Does the host render MCP Apps?
+
+The assertions need the app to mount `ui://` resources in an iframe. If a
+scenario fails with `app iframe NOT found`, the frame-tree dump `pw_scenario.mjs`
+prints says whether any child frame appeared at all. No child frames, with the
+tool call present in the rollout, means this app build rendered the result as
+text: a host capability gap, not a DaySurface regression.
 
 ## Sandbox gotchas already handled (do not re-discover)
 
-Baked into the scripts; listed so you recognize them if something drifts:
-
 | Symptom | Cause → handled by |
 |---|---|
-| Electron binary 403 | a download host not allowlisted → `setup.sh` preflights by **fetching a real release asset** (a bare-root probe can't tell a proxy's 403 denial from a healthy root) and names the blamed host; official download + checksum |
-| `@electron/node-gyp` 403 on `pnpm install` | git tarball on codeload blocked → registry override (`setup.sh`) |
-| Electron SIGSEGV "Missing X server" | needs a display → `xvfb-run` owns Xvfb per test |
-| Electron crash under Xvfb | `--no-sandbox --disable-gpu` (NOT `--in-process-gpu`) |
-| CDP `/json` empty / debug-port hang | Playwright-Electron launches over a CDP pipe |
-| bg service dies next tool call | `setsid ... & disown` (`start_detached`); re-run `up.sh` to recover |
-| `/mcp` 401 | the extension must send the seeded `X-API-KEY` header (`configure_goose.sh`) |
+| `apt install ./chatgpt_amd64.deb` "held broken packages" | stale apt lists → `setup.sh` runs `apt-get update` first |
+| Playwright `_electron.launch` times out | this build ignores Playwright's Electron hooks → app started with `--remote-debugging-port`, Playwright `connectOverCDP` |
+| first launch shows "What type of work do you do?" | onboarding → driver clicks Skip until the composer appears |
+| needs a display | `xvfb-run` per test; `--no-sandbox --disable-gpu` |
+| model shell call panics "bubblewrap is unavailable" | Codex sandboxes its shell with `bwrap` → `setup.sh` installs `bubblewrap` |
+| every launch after the first: "no CDP endpoint" | single-instance app; a leftover helper holds the profile lock → driver `pkill`s the install dir before and after each drive |
+| `/mcp` 401 | the server entry must send the seeded `X-API-KEY` header (`configure_chatgpt.sh`) |
 | app iframe not found | assert only on an **app-returning** tool; the Settings app renders offline |
+| a script hangs | all waits are bounded (`curl --retry`, `TURN_TIMEOUT_MS`, `timeout 300`) |
 
 ## Files
 
 | File | Role |
 |---|---|
-| `lib.sh` | paths/ports + bounded-wait/`setsid` helpers |
-| `setup.sh` | one-time provisioning: build goose, Electron from official release assets, pnpm install, dev bundle |
+| `lib.sh` | paths/ports (`E2E_HOME`, `CHATGPT_BIN`, `CODEX_BIN`, `CODEX_HOME`, `CDP_PORT`) + bounded-wait/`setsid` helpers |
+| `setup.sh` | one-time provisioning: download + apt-install the official .deb, `bubblewrap` |
 | `seed.py` | create the e2e SQLite schema + one API key; prints the raw key |
 | `up.sh` / `down.sh` | idempotent stack bring-up / teardown |
-| `configure_goose.sh` | write Goose config for `mock`/`real`, wiring the `daysurface` extension at `/mcp` |
-| `mock_llm.py` | scenario-engine mock LLM (follows the plan, logs tool calls) |
-| `pw_scenario.mjs` | Playwright-Electron driver + rendered-iframe DOM assertion |
-| `mcp_probe.py` | assertion oracle - rendered iframe (`pw_result`) + tool round-trip (`toolcalls.jsonl`) |
+| `configure_chatgpt.sh` | `$CODEX_HOME/config.toml` + model catalog (OpenRouter, GPT Luna, the `daysurface` server at `/mcp`) |
+| `pw_scenario.mjs` | the GUI driver (CDP, types the prompt, rendered-iframe DOM assertion, `interact`, `task_complete` wait) |
+| `mcp_probe.py` | assertion oracle - rendered iframe (`pw_result`) + tool calls (session rollout) |
 | `run_test.sh` / `run_all.sh` | drive + assert one / all scenarios |
-| `scenarios/settings_render.json` | scenario 1: LLM opens the Settings app; assert it renders |
-| `scenarios/settings_subscribe.json` | scenario 2: click "Add endpoint" → `settings.subscribe` → assert the re-render |
-| `scenarios/gmail_thread_render.json` | scenario 3: LLM opens a thread via `gmail_get_thread`; assert the gmail_inbox reader iframe renders (needs `GMAIL_FAKE_BACKEND`) |
-| `scenarios/gmail_compose_send.json` | scenario 8: `gmail_reply_to_thread` opens the InlineComposer on the draft, then clicks Send in the iframe and asserts the terminal "Message sent" panel. Covers the composer's save/send loop against the fake backend's in-memory draft store |
-| `scenarios/gmail_remote_images.json` | scenario 4: remote-image pipeline - assert the blocked-by-default "Show images" banner renders, click it, and assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically offline and in CI) |
-| `scenarios/pdf_sign_render.json` | scenario 5: `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
-| `scenarios/pdf_sign_ceremony.json` | scenario 6: type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
-| `scenarios/pdf_sign_cancel.json` | scenario 7: same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |
-| `seed_pdf_doc.py` | per-scenario seed for the pdf scenarios (the `seed` key below); inserts the `e2e-nda-doc` fixture |
+| `scenarios/settings_render.json` | the model opens the Settings app; assert it renders |
+| `scenarios/settings_subscribe.json` | click "Add endpoint" → `settings.subscribe` → assert the re-render |
+| `scenarios/gmail_thread_render.json` | the model opens a thread via `gmail_get_thread`; assert the gmail_inbox reader iframe renders (needs `GMAIL_FAKE_BACKEND`) |
+| `scenarios/gmail_compose_send.json` | `gmail_reply_to_thread` opens the InlineComposer on the draft, then clicks Send in the iframe and asserts the terminal "Message sent" panel |
+| `scenarios/gmail_remote_images.json` | remote-image pipeline - assert the blocked-by-default "Show images" banner, click it, assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically) |
+| `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
+| `scenarios/pdf_sign_ceremony.json` | type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
+| `scenarios/pdf_sign_cancel.json` | same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |
+| `seed_pdf_doc.py` | per-scenario seed for the pdf scenarios (the `seed` key); inserts the `e2e-nda-doc` fixture |
 
 Also outside the skill: `tests/test_apps_e2e.py` (guarded pytest entry) and
 `.github/workflows/apps_e2e.yaml` (opt-in CI).

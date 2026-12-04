@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run one scenario end-to-end: drive the Goose GUI (Playwright-Electron under
-# xvfb-run) and assert the rendered ui:// iframe + tool round-trip. Exit 0 = PASS.
+# Run one scenario end-to-end: drive the ChatGPT desktop app (Playwright over CDP,
+# under xvfb-run) and assert the rendered ui:// iframe + tool round-trip. Exit 0 = PASS.
 #   run_test.sh <scenario_name>          (resolves scenarios/<name>.json)
 #   run_test.sh path/to/scenario.json
 set -u
@@ -10,18 +10,6 @@ scfile="$arg"; [ -f "$scfile" ] || scfile="$SCENARIO_DIR/${arg}.json"
 [ -f "$scfile" ] || { echo "no scenario: $scfile"; exit 2; }
 nm="$(basename "$scfile" .json)"
 shot="$E2E_HOME/shot_${nm}.png"
-
-# Resolve a Playwright entry with _electron (Goose's ui bundle ships one).
-if [ -z "${PLAYWRIGHT:-}" ]; then
-  for cand in \
-    "$GOOSE_SRC/ui/desktop/node_modules/playwright/index.js" \
-    "$GOOSE_SRC/ui/node_modules/playwright/index.js" \
-    "$GOOSE_SRC/ui/node_modules/playwright-core/index.js" \
-    "$REPO/node_modules/playwright/index.js"; do
-    [ -f "$cand" ] && { PLAYWRIGHT="$cand"; break; }
-  done
-fi
-export PLAYWRIGHT="${PLAYWRIGHT:-playwright}"
 
 echo "==================== SCENARIO: $nm ===================="
 echo "playwright: $PLAYWRIGHT"
@@ -38,22 +26,15 @@ if [ -n "$seed_script" ]; then
     exit 1
   }
 fi
-# Fresh chat state per drive: accumulated Goose sessions eventually make the
-# desktop boot into a resume screen instead of a new chat (observed after
-# ~10 runs), leaving the prompt undelivered. Wiping is safe here - this is a
-# dedicated e2e environment, and the sessions are throwaway mock chats.
-# Opt out with E2E_KEEP_GOOSE_SESSIONS=1 when debugging a prior session.
-if [ "${E2E_KEEP_GOOSE_SESSIONS:-}" != "1" ]; then
-  rm -rf "$HOME/.local/share/goose/sessions/"* 2>/dev/null || true
-fi
+# Drop this scenario's previous DOM readout: the oracle must only ever grade the
+# pw_result this drive writes (the false-PASS hole). The tool-call record is
+# fenced the same way inside pw_scenario.mjs, which snapshots the Codex session
+# files before sending the prompt and records only the session file it creates.
+rm -f "$E2E_HOME/pw_result_${nm}.json"
 
-# Snapshot the tool-call-log size BEFORE driving. If the drive produces no new
-# entries, the oracle must not grade stale ones (the false-PASS hole).
-before="$(python3 "$SCRIPT_DIR/mcp_probe.py" calls_count 2>/dev/null || echo 0)"
-
-echo "---- drive GUI (Playwright-Electron) ----"
+echo "---- drive the ChatGPT app (Playwright over CDP) ----"
 xvfb-run -a --server-args="-screen 0 1500x1000x24" \
-  timeout 200 node "$SCRIPT_DIR/pw_scenario.mjs" "$scfile" "$shot" 2>&1 | sed 's/^/  /'
+  timeout 300 node "$SCRIPT_DIR/pw_scenario.mjs" "$scfile" "$shot" 2>&1 | sed 's/^/  /'
 drive_rc=${PIPESTATUS[0]}  # node's status, NOT sed's (a failed drive must fail the test)
 
 if [ "$drive_rc" -ne 0 ]; then
@@ -64,7 +45,7 @@ if [ "$drive_rc" -ne 0 ]; then
 fi
 
 echo "---- assert (rendered iframe + tool round-trip) ----"
-python3 "$SCRIPT_DIR/mcp_probe.py" assert "$scfile" "$before"
+python3 "$SCRIPT_DIR/mcp_probe.py" assert "$scfile"
 rc=$?
 echo "shot: $shot"
 echo "==================== $nm: $([ $rc -eq 0 ] && echo PASS || echo FAIL) ===================="

@@ -1,5 +1,5 @@
 {
-  "prompt": "Draft a reply to the term sheet thread saying the terms look good.",
+  "prompt": "draft a reply on thread t-1001: 1x non-participating works for us, happy to sign this week",
   "plan": [
     {
       "match": "gmail_reply_to_thread",
@@ -9,7 +9,6 @@
       }
     }
   ],
-  "final": "Drafted your reply.",
   "app_uri": "ui://daysurface/gmail_inbox",
   "expect": {
     "tool_called": "gmail_reply_to_thread",

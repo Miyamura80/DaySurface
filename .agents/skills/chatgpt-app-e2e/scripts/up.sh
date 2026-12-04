@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent bring-up of the persistent e2e stack for DaySurface:
-#   DaySurface server (FastAPI + /mcp mount) + mock LLM + Goose vite renderer.
-# Xvfb + Electron are NOT started here - xvfb-run + Playwright own them per test.
+#   DaySurface server (FastAPI + /mcp mount), then the ChatGPT app's Codex config.
+# Xvfb + the app are NOT started here - xvfb-run + pw_scenario.mjs own them per test.
 # Safe to re-run: only starts what's down; recovers idle-reaped services.
 set -u
 source "$(dirname "$0")/lib.sh"
@@ -33,27 +33,10 @@ if ! is_up_http "$SRV_URL/health"; then
   wait_http "$SRV_URL/health" 90 1 && log "server healthy" || { log "FATAL server"; tail -12 "$E2E_HOME/mcp-server.log"; exit 1; }
 fi
 
-# 3) mock LLM (scenario engine, OpenAI-compatible)
-if ! is_up_http "http://127.0.0.1:$MOCK_PORT/v1/models"; then
-  log "mock down -> starting"
-  start_detached mock \
-    "exec env SCENARIO_FILE=$CURRENT_SCENARIO TOOLCALL_LOG=$TOOLCALL_LOG MOCK_PORT=$MOCK_PORT python3 $SCRIPT_DIR/mock_llm.py"
-  wait_http "http://127.0.0.1:$MOCK_PORT/v1/models" 20 1 && log "mock up" || { log "FATAL mock"; exit 1; }
-fi
-
-# 4) Vite renderer (serves the real Goose desktop UI for Electron to load in dev)
-if ! is_up_http "http://127.0.0.1:$VITE_PORT/"; then
-  log "vite down -> starting"
-  start_detached vite "cd $DESK && exec ../node_modules/.bin/vite --config vite.renderer.config.mts --port $VITE_PORT --strictPort --host 127.0.0.1"
-  wait_http "http://127.0.0.1:$VITE_PORT/" 40 1 && log "vite up" || { log "FATAL vite"; tail -5 "$E2E_HOME/vite.log"; exit 1; }
-fi
-
-# point Goose at the /mcp mount with the mock provider (default mode)
-bash "$SCRIPT_DIR/configure_goose.sh" mock >/dev/null
+# 3) point the ChatGPT app's Codex agent at OpenRouter (GPT Luna) + the /mcp mount
+bash "$SCRIPT_DIR/configure_chatgpt.sh" || { log "FATAL configure_chatgpt"; exit 1; }
 
 log "STACK READY"
-printf 'server:%s mcp:%s mock:%s vite:%s\n' \
+printf 'server:%s mcp:%s\n' \
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 $SRV_URL/health)" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 $MCP_URL)" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:$MOCK_PORT/v1/models)" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:$VITE_PORT/)"
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 $MCP_URL)"

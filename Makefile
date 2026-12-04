@@ -162,14 +162,15 @@ mcp_conformance: check_uv ## Run MCPJam apps + protocol conformance against the 
 	@uv run python scripts/mcp_conformance.py
 	@echo "$(GREEN)✅ MCP conformance passed.$(RESET)"
 
-GOOSE_E2E := .agents/skills/goose-gui-e2e/scripts
-test_apps_e2e: ## L4 MCP-App e2e: drive the real Goose desktop GUI as an MCP client (needs one-time setup; NOT in make ci)
-	@test -x "$$HOME/goose-e2e/goose_src/target/debug/goose" || { \
-		echo "$(YELLOW)⚠️  Goose not built yet. Run once: bash $(GOOSE_E2E)/setup.sh$(RESET)"; \
-		echo "$(YELLOW)   (needs registry.npmmirror.com on the network allowlist; ~6-8 min)$(RESET)"; exit 1; }
-	@echo "$(YELLOW)🪿 Running Goose-GUI MCP-App e2e (real Electron host)...$(RESET)"
-	@bash $(GOOSE_E2E)/up.sh
-	@bash $(GOOSE_E2E)/run_all.sh
+APPS_E2E := .agents/skills/chatgpt-app-e2e/scripts
+test_apps_e2e: ## L4 MCP-App e2e: drive the real ChatGPT desktop app as an MCP client (needs one-time setup + OPENROUTER_API_KEY; NOT in make ci)
+	@test -x /usr/lib/chatgpt/ChatGPT || { \
+		echo "$(YELLOW)⚠️  ChatGPT app not installed yet. Run once: bash $(APPS_E2E)/setup.sh$(RESET)"; \
+		echo "$(YELLOW)   (needs persistent.oaistatic.com + openrouter.ai reachable; ~500 MB)$(RESET)"; exit 1; }
+	@test -n "$$OPENROUTER_API_KEY" || { echo "$(RED)OPENROUTER_API_KEY is not set (the app's agent runs on OpenRouter)$(RESET)"; exit 1; }
+	@echo "$(YELLOW)🤖 Running ChatGPT-app MCP-App e2e (real desktop host)...$(RESET)"
+	@bash $(APPS_E2E)/up.sh
+	@bash $(APPS_E2E)/run_all.sh
 	@echo "$(GREEN)✅ MCP-App e2e passed.$(RESET)"
 
 gen_tool_surface: check_uv ## Snapshot the @service registry to the landing-page tool-surface JSON

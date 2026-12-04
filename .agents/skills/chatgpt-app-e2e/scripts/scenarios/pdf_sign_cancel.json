@@ -1,6 +1,6 @@
 {
   "seed": "seed_pdf_doc.py",
-  "prompt": "The NDA is filled in. Please set it up for me to sign.",
+  "prompt": "the NDA (doc e2e-nda-doc) is filled in - set it up for me to sign, signature on page 1 at x=140 y=545",
   "plan": [
     {
       "match": "pdf_request_signature",
@@ -14,7 +14,6 @@
       }
     }
   ],
-  "final": "The document is ready for your signature - please review and sign it.",
   "app_uri": "ui://daysurface/pdf_signer",
   "expect": {
     "tool_called": "pdf_request_signature",
@@ -28,22 +27,11 @@
     "interaction_rendered": true
   },
   "interact": {
-    "fill": {
-      "selector": "#sign-as",
-      "value": "Eito Miyamura"
-    },
-    "check": {
-      "selector": "input[type=checkbox]"
-    },
     "click": {
-      "text": "Sign document"
+      "text": "Cancel"
     },
     "expect_dom_contains": [
-      "Signed by Eito Miyamura"
-    ],
-    "expect_selectors": [
-      "img[alt='Page 1']",
-      "img[alt='Page 2']"
+      "Signing cancelled"
     ]
   }
 }

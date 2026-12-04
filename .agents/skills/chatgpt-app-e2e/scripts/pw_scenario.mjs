@@ -1,54 +1,48 @@
-// Drive one MCP-App e2e scenario through the real Goose desktop GUI via
-// Playwright-Electron, then ASSERT ON THE RENDERED ui:// IFRAME - the L4 gap that
-// motivated DaySurface issue #37.
+// Drive one MCP-App e2e scenario through the real ChatGPT desktop app (Linux
+// build) via Playwright over CDP, then ASSERT ON THE RENDERED ui:// IFRAME - the
+// L4 gap that motivated DaySurface issue #37.
 //   node pw_scenario.mjs <scenario.json> <shotPath>
 //
-// Flow: type the prompt -> the mock emits the app-returning tool call -> the
-// DaySurface server returns the CallToolResult with _meta.ui -> Goose fetches the
-// ui:// resource and renders it in a sandboxed iframe -> we frameLocator into that
-// iframe and assert its DOM. The render is proof of the full round-trip (server
-// returned the app + the iframe received its ontoolresult payload); it cannot be
-// faked by the mock, which never produces the settings DOM.
+// Flow: type the prompt -> the app's Codex agent (GPT Luna via OpenRouter, wired by
+// configure_chatgpt.sh) calls an app-returning DaySurface tool -> the server returns
+// the CallToolResult with _meta.ui -> the app fetches the ui:// resource and renders
+// it in a sandboxed iframe -> we locate that iframe and assert its DOM. The render
+// is proof of the full round-trip (server returned the app + the iframe received
+// its ontoolresult payload); nothing the model writes can produce the app's DOM.
+//
+// The app is launched with a CDP debug port and Playwright attaches over CDP:
+// Playwright's _electron.launch() times out on this build. The turn is over when
+// Codex writes `task_complete` to the session log it creates under
+// $CODEX_HOME/sessions - a signal from the app itself, not from the model. That
+// session file is also the tool-call record mcp_probe.py grades.
 //
 // Writes $E2E_HOME/pw_result_<name>.json for the oracle (mcp_probe.py) and a
 // screenshot. Exits non-zero on any drive/render failure so run_test.sh aborts
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 
 const PW = process.env.PLAYWRIGHT || "playwright";
 const pkg = (await import(PW)).default ?? (await import(PW));
-const { _electron: electron } = pkg;
+const { chromium } = pkg;
 
-const GOOSE_SRC = process.env.GOOSE_SRC;
-const CURRENT = process.env.CURRENT_SCENARIO;
 const E2E_HOME = process.env.E2E_HOME;
-const VITE_PORT = process.env.VITE_PORT || "5173";
+const BIN = process.env.CHATGPT_BIN || "/usr/lib/chatgpt/ChatGPT";
+const PORT = process.env.CDP_PORT || "9333";
+const TURN_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS || 180000);
+const SESSIONS = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
 const scenarioPath = process.argv[2];
 const shot = process.argv[3];
 const sc = JSON.parse(readFileSync(scenarioPath, "utf8"));
 const name = path.basename(scenarioPath).replace(/\.json$/, "");
 const resultPath = path.join(E2E_HOME, `pw_result_${name}.json`);
-writeFileSync(CURRENT, JSON.stringify(sc)); // hand the scenario to the running mock
 
 const expect = sc.expect || {};
 const want = expect.dom_contains || [];
 const log = (...a) => console.log("[scenario]", ...a);
-
-const MOCK_PORT = process.env.MOCK_PORT || "8410";
-const env = {
-  ...process.env, // DISPLAY inherited from xvfb-run
-  GOOSE_BINARY: `${GOOSE_SRC}/target/debug/goose`,
-  GOOSE_DISABLE_KEYRING: "1",
-  // Route Goose's OpenAI provider at the local mock (NOT api.openai.com). Set in the
-  // launch env - the config/secrets file alone does not override the base URL.
-  GOOSE_PROVIDER: "openai", GOOSE_MODEL: "gpt-4o-mini",
-  OPENAI_API_KEY: "sk-mock",
-  OPENAI_BASE_URL: `http://127.0.0.1:${MOCK_PORT}/v1`,
-  OPENAI_HOST: `http://127.0.0.1:${MOCK_PORT}`,
-  ELECTRON_DISABLE_SANDBOX: "1", LIBGL_ALWAYS_SOFTWARE: "1",
-  NODE_ENV: "development", GOOSE_TUNNEL: "no",
-};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const interact = sc.interact || null;
 const wantI = (interact && interact.expect_dom_contains) || [];
@@ -56,10 +50,10 @@ const wantI = (interact && interact.expect_dom_contains) || [];
 // can't see (e.g. an <img src="data:image/..."> painted after a fetch).
 const wantSel = (interact && interact.expect_selectors) || [];
 const result = {
-  scenario: name, rendered: false, matched: [], missing: want, app_uri: sc.app_uri || null, frames: 0,
+  scenario: name, session: null, turn_complete: false, rendered: false, matched: [], missing: want, app_uri: sc.app_uri || null, frames: 0,
   // Second-scenario (click -> callServerTool -> re-render) fields. `interacted` is
-  // the proof of a USER-initiated round-trip: the iframe called /mcp directly
-  // (bypassing the mock LLM) and the returned data re-rendered into the DOM.
+  // the proof of a USER-initiated round-trip: the iframe called /mcp through the
+  // host (bypassing the model) and the returned data re-rendered into the DOM.
   interacted: interact ? false : null, interact_matched: [], interact_missing: wantI,
   interact_sel_matched: [], interact_sel_missing: wantSel,
   // Input-plumbing diagnostics for the interact leg. `after` is what the inputs
@@ -80,16 +74,39 @@ const result = {
 };
 const writeResult = () => writeFileSync(resultPath, JSON.stringify(result, null, 2));
 
-// Scan every frame of every Goose window for the app iframe. The MCP App renders
-// in a *child* sandboxed iframe, so we skip each window's main frame (that's
-// Goose's own chrome, which also contains the word "Settings" in its nav) and
-// require ALL expected texts - which uniquely identifies the app, not the host UI.
-// Sandboxed cross-origin iframes are still readable via Playwright in Electron.
-async function findAppFrame(app) {
-  for (const win of app.windows()) {
+// Every page of every context on the CDP connection. The MCP App iframe can be
+// out-of-process; Playwright's Chromium CDP attach still lists it in frames().
+let browser = null;
+const allPages = () => (browser ? browser.contexts().flatMap((c) => c.pages()) : []);
+
+// Codex session rollouts (*.jsonl), newest last. The drive snapshots this set
+// before sending the prompt, so only a file THIS turn created is ever graded.
+function sessionFiles() {
+  const out = [];
+  const walk = (d) => {
+    if (!existsSync(d)) return;
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".jsonl")) out.push(p);
+    }
+  };
+  walk(SESSIONS);
+  return out.sort((x, y) => statSync(x).mtimeMs - statSync(y).mtimeMs);
+}
+const newSession = (before) => sessionFiles().filter((f) => !before.has(f)).pop() || null;
+const turnDone = (f) => readFileSync(f, "utf8").includes('"type":"task_complete"');
+
+// Scan every frame of every app page for the MCP App iframe. It renders in a
+// *child* sandboxed iframe, so we skip each page's main frame (the host's own
+// chrome, which can also contain words like "Settings") and require ALL expected
+// texts - which uniquely identifies the app, not the host UI. Sandboxed
+// cross-origin iframes are still readable via Playwright over CDP.
+async function findAppFrame() {
+  for (const win of allPages()) {
     const main = win.mainFrame();
     for (const frame of win.frames()) {
-      if (frame === main) continue; // Goose's own renderer, not the app iframe
+      if (frame === main) continue; // the host's own renderer, not the app iframe
       try {
         const txt = await frame.locator("body").innerText({ timeout: 1500 });
         if (txt && want.length && want.every((w) => txt.includes(w))) return frame;
@@ -109,15 +126,15 @@ async function findAppFrame(app) {
 // frame would degrade into a silent "did not re-render" and get blamed on the
 // server.
 let appFrameUrl = null;
-async function liveFrame(app, frame) {
+async function liveFrame(frame) {
   if (frame && !frame.isDetached()) return frame;
   const hits = [];
-  for (const w of app.windows())
+  for (const w of allPages())
     for (const f of w.frames())
       if (f !== w.mainFrame() && !f.isDetached() && f.url() === appFrameUrl) hits.push(f);
   // A srcdoc/blank app iframe can share its URL with host chrome frames; fall
   // back to the text heuristic only when the URL doesn't single one out.
-  const next = hits.length === 1 ? hits[0] : await findAppFrame(app);
+  const next = hits.length === 1 ? hits[0] : await findAppFrame();
   if (!next) throw new Error(`app iframe detached and not re-resolvable (url=${appFrameUrl})`);
   log(`app frame was swapped by the host; re-resolved via ${hits.length === 1 ? "url" : "dom text"}`);
   return next;
@@ -177,42 +194,102 @@ async function readInputs(frame, interact) {
 const satisfied = (got, interact) =>
   (!interact.fill || got.fill === interact.fill.value) && (!interact.check || got.check === true);
 
-const app = await electron.launch({
-  executablePath: `${GOOSE_SRC}/ui/node_modules/electron/dist/electron`,
-  args: [`${GOOSE_SRC}/ui/desktop/.vite/build/main.js`, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-  env, timeout: 90000,
+// The app is single-instance: a leftover renderer or helper from the previous
+// scenario keeps the profile lock, so a new launch hands off to it and exits with
+// no CDP port. Kill every process from the install dir first, and again at the end.
+const appDir = BIN.replace(/[^/]+$/, "");
+const killApp = () => spawnSync("pkill", ["-9", "-f", appDir]);
+killApp();
+for (let i = 0; i < 20; i++) {
+  if (spawnSync("pgrep", ["-f", appDir]).status !== 0) break;
+  await sleep(500);
+}
+const app = spawn(BIN, [
+  "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+  `--remote-debugging-port=${PORT}`, "--window-size=1400,900",
+], {
+  env: { ...process.env, LIBGL_ALWAYS_SOFTWARE: "1" }, detached: true,
+  // The app's own log, for when a launch never opens its CDP port.
+  stdio: ["ignore", ...Array(2).fill(openSync(`${shot || path.join(E2E_HOME, name)}.app.log`, "w"))],
 });
+
+// VIDEO_DIR=<dir> records the Xvfb screen to <dir>/<scenario>.mp4 (ffmpeg x11grab).
+// CDP-attached Playwright cannot use recordVideo, so the display itself is filmed;
+// 1280x820 is the app window at the top-left of the Xvfb screen (VIDEO_SIZE overrides).
+// Filming starts once the composer is ready, so the clip skips the launch spinner.
+let recorder;
+const startRecording = () => {
+  if (!process.env.VIDEO_DIR || !process.env.DISPLAY) return;
+  const out = path.join(process.env.VIDEO_DIR, `${name}.mp4`);
+  recorder = spawn("ffmpeg", [
+    "-y", "-loglevel", "error", "-f", "x11grab", "-framerate", "15",
+    "-video_size", process.env.VIDEO_SIZE || "1280x820", "-i", process.env.DISPLAY,
+    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", out,
+  ], { stdio: ["pipe", "ignore", "inherit"] });
+  log("recording ->", out);
+};
+const stopRecording = async () => {
+  if (!recorder) return;
+  recorder.stdin.write("q"); // ffmpeg finalises the mp4 on 'q'
+  await new Promise((r) => { recorder.on("exit", r); setTimeout(r, 10000); });
+};
+
 let ok = false;
+let win = null;
+let before = new Set();
 try {
-  let win = await app.firstWindow();
-  for (let i = 0; i < 20 && !win.url().includes(VITE_PORT); i++)
-    win = await app.waitForEvent("window", { timeout: 5000 }).catch(() => win);
-  await win.waitForLoadState("domcontentloaded");
-  await win.getByText("New Chat", { exact: false }).first().waitFor({ timeout: 30000 });
+  for (let i = 0; i < 60 && !browser; i++) {
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => null);
+    if (!browser) await sleep(1000);
+  }
+  if (!browser) throw new Error(`no CDP endpoint on :${PORT} (see ${shot}.app.log)`);
+  for (let i = 0; i < 60 && !win; i++) {
+    win = allPages().find((p) => p.url().startsWith("app://"));
+    if (!win) await sleep(1000);
+  }
+  if (!win) throw new Error("app window never opened");
+  await win.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
 
-  // Dismiss the "Help improve goose" telemetry modal (text, not a role=button;
-  // its overlay swallows pointer events and can race the New Chat click).
-  const dismissModal = () =>
-    win.getByText(/^no thanks$/i).first().click({ timeout: 4000 }).then(() => true).catch(() => false);
-  await dismissModal();
+  // First launch walks through onboarding ("What type of work do you do?", "Import
+  // work from other AI apps"); each screen has a Skip. Later launches go straight in.
+  const box = win.locator('[contenteditable="true"], textarea').first();
+  for (let i = 0; i < 6; i++) {
+    if (await box.isVisible().catch(() => false)) break;
+    const skip = win.getByText("Skip", { exact: true }).first();
+    if (await skip.isVisible().catch(() => false)) await skip.click();
+    await win.waitForTimeout(2500);
+  }
+  await win.getByText("New chat", { exact: true }).first().click({ timeout: 10000 }).catch(() => {});
+  await box.waitFor({ timeout: 30000 });
+  const model = await win.getByText("GPT Luna", { exact: false }).first().isVisible().catch(() => false);
+  if (!model) throw new Error("model picker does not show GPT Luna - rerun configure_chatgpt.sh");
 
-  const clickNewChat = () => win.getByText("New Chat", { exact: true }).first().click({ timeout: 15000 });
-  await clickNewChat().catch(async () => { await dismissModal(); await clickNewChat(); });
-
-  const box = win.locator("textarea").first();
-  await box.waitFor({ timeout: 10000 });
+  startRecording();
+  await win.waitForTimeout(500);
+  before = new Set(sessionFiles());
   await box.click();
-  await box.fill(sc.prompt);
+  await win.keyboard.insertText(sc.prompt);
   await win.keyboard.press("Enter");
   log("prompt sent:", sc.prompt);
 
-  // Poll for the app iframe to render (tool round-trip + ui:// fetch + mount).
+  // Poll for the app iframe to render (model turn + tool round-trip + ui:// fetch
+  // + mount). A real model is slower than the old mock, so this shares the turn
+  // budget; once the turn has completed with no frame, a short grace window
+  // covers a host that mounts the iframe just after the reply paints.
   let frame = null;
-  for (let i = 0; i < 45 && !frame; i++) {
-    frame = await findAppFrame(app);
-    if (!frame) await win.waitForTimeout(1000);
+  const frameDeadline = Date.now() + TURN_TIMEOUT_MS;
+  let doneAt = null;
+  while (!frame && Date.now() < frameDeadline) {
+    frame = await findAppFrame();
+    if (frame) break;
+    const f = newSession(before);
+    if (f && turnDone(f)) {
+      doneAt ??= Date.now();
+      if (Date.now() - doneAt > 15000) break;
+    }
+    await win.waitForTimeout(1000);
   }
-  result.frames = app.windows().reduce((n, w) => n + w.frames().length, 0);
+  result.frames = allPages().reduce((n, w) => n + w.frames().length, 0);
 
   if (frame) {
     const body = await frame.locator("body").innerText({ timeout: 4000 }).catch(() => "");
@@ -225,25 +302,25 @@ try {
     // app. Resolved fresh at each shot: `frame` is re-resolved during the
     // interact leg and can end up in a different window, and a PASS filed
     // against a screenshot of unrelated chrome is worse than no screenshot.
-    const ownWin = () => app.windows().find((w) => w.frames().includes(frame)) || win;
+    const ownWin = () => allPages().find((w) => w.frames().includes(frame)) || win;
     if (shot) { await ownWin().screenshot({ path: shot }); log("screenshot ->", shot); }
 
     // --- optional in-iframe interaction (scenario 2: click -> re-render) ---
     // Drive a real control INSIDE the sandboxed app iframe, then assert the DOM
     // that only the server's response can produce. The iframe's callServerTool
-    // goes app -> Goose -> /mcp directly (NOT through the mock LLM), so a matched
+    // goes app -> host -> /mcp directly (NOT through the model), so a matched
     // re-render is proof of a genuine user-initiated round-trip - unfakeable here.
     if (result.rendered && interact) {
       try {
         if (result.inputs) {
-          frame = await liveFrame(app, frame);
+          frame = await liveFrame(frame);
           const applied = await applyInputs(frame, interact);
           result.inputs.via = applied.via;
           result.inputs.after = applied.values;
           log(`inputs applied via ${applied.via}: ${JSON.stringify(applied.values)}`);
         }
         if (interact.click) {
-          frame = await liveFrame(app, frame);
+          frame = await liveFrame(frame);
           // Re-read the inputs immediately before the click, and record what was
           // OBSERVED before repairing any of it - that reading is the only thing
           // separating "the value never landed" from "the app remounted and
@@ -338,7 +415,7 @@ try {
         }
         let ibody = "";
         for (let i = 0; i < 30 && (result.interact_missing.length || result.interact_sel_missing.length); i++) {
-          frame = await liveFrame(app, frame);
+          frame = await liveFrame(frame);
           ibody = await frame.locator("body").innerText({ timeout: 2000 }).catch(() => "");
           result.interact_matched = wantI.filter((t) => ibody.includes(t));
           result.interact_missing = wantI.filter((t) => !ibody.includes(t));
@@ -365,7 +442,7 @@ try {
     }
   } else {
     log("app iframe NOT found in any window/frame; dumping frame tree:");
-    for (const w of app.windows()) {
+    for (const w of allPages()) {
       for (const f of w.frames()) {
         let snip = "";
         try { snip = (await f.locator("body").innerText({ timeout: 1500 })).replace(/\s+/g, " ").slice(0, 120); } catch (e) { snip = `<no-text: ${e.message.split("\n")[0]}>`; }
@@ -374,6 +451,19 @@ try {
     }
     if (shot) { await win.screenshot({ path: shot }).catch(() => {}); }
   }
+
+  // The tool-call record: the session file this turn created, once Codex has
+  // marked it complete (bounded; an unfinished file is still recorded, and the
+  // oracle grades whatever calls it holds).
+  const turnDeadline = Date.now() + 60000;
+  while (Date.now() < turnDeadline) {
+    const f = newSession(before);
+    if (f && turnDone(f)) { result.turn_complete = true; break; }
+    await win.waitForTimeout(1000);
+  }
+  result.session = newSession(before);
+  log(`session: ${result.session} (turn_complete=${result.turn_complete})`);
+  if (recorder) await win.waitForTimeout(3000); // end the clip on the result, not the close
 
   writeResult();
   ok = result.rendered && (!interact || result.interacted);
@@ -385,9 +475,13 @@ try {
   console.log(ok ? `DRIVE: OK (${why})` : `DRIVE: FAIL (${why})`);
 } catch (e) {
   console.log("DRIVE: ERROR", e.message.split("\n")[0]);
+  result.session = newSession(before);
   writeResult();
-  try { if (shot) { const w = await app.firstWindow(); await w.screenshot({ path: shot }); } } catch {}
+  try { if (shot && win) await win.screenshot({ path: shot }); } catch {}
 } finally {
-  await app.close();
+  await stopRecording();
+  await browser?.close().catch(() => {});
+  try { process.kill(-app.pid, "SIGKILL"); } catch {}
+  killApp();
 }
 process.exit(ok ? 0 : 1);
