@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { bufferToolResults, errMsg } from "./helpers";
+import { bufferToolResults, errMsg, splitHtmlAtQuote, splitTextAtQuote } from "./helpers";
 
 describe("bufferToolResults", () => {
   it("replays a result delivered before the handler is installed", () => {
@@ -67,5 +67,54 @@ describe("errMsg", () => {
     const long = "This draft is no longer in Gmail. ".repeat(6);
     expect(errMsg(new Error(long))).toBe(long);
     expect(errMsg("request timed out")).toBe("request timed out");
+  });
+});
+
+describe("splitHtmlAtQuote", () => {
+  const reply = '<div dir="ltr">Next Friday works best for me.<br>Kind regards,<br>Eito</div><br>';
+
+  it("folds Gmail's multi-class quote container", () => {
+    const quote =
+      '<div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Sun, 29 Nov 2026 at 22:18, Olga &lt;<a href="mailto:o@x.com">o@x.com</a>&gt; wrote:<br></div><blockquote class="gmail_quote">Dear Eito</blockquote></div>';
+    const { main, quoted } = splitHtmlAtQuote(reply + quote);
+    expect(main).toBe(reply);
+    expect(quoted).toBe(quote);
+  });
+
+  it("folds Apple Mail cite blockquotes", () => {
+    const { quoted } = splitHtmlAtQuote(reply + '<blockquote type="cite">old</blockquote>');
+    expect(quoted).toBe('<blockquote type="cite">old</blockquote>');
+  });
+
+  it("folds an attribution whose address is a link", () => {
+    const quote = '<br>On Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova &lt;<a href="mailto:olga@example.com">olga@example.com</a>&gt; wrote:<br>Dear Eito';
+    expect(splitHtmlAtQuote(reply + quote).quoted).toBe(quote);
+  });
+
+  it("leaves a message without history whole", () => {
+    expect(splitHtmlAtQuote(reply)).toEqual({ main: reply, quoted: null });
+  });
+});
+
+describe("splitTextAtQuote", () => {
+  it("folds an attribution that Gmail wrapped onto two lines", () => {
+    const text = [
+      "Next Friday works best for me.",
+      "",
+      "Kind regards,",
+      "Eito",
+      "",
+      "On Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova <olga@example.com>",
+      "wrote:",
+      "> Dear Joseph and Eito,",
+    ].join("\n");
+    const { main, quoted } = splitTextAtQuote(text);
+    expect(main).toBe("Next Friday works best for me.\n\nKind regards,\nEito\n");
+    expect(quoted?.startsWith("On Sun, 29 Nov")).toBe(true);
+  });
+
+  it("does not fold a sentence that merely starts with On", () => {
+    const text = "Hi,\nOn Friday I am free all afternoon.\nThanks";
+    expect(splitTextAtQuote(text).quoted).toBeNull();
   });
 });

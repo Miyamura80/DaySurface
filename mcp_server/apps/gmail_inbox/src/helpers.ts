@@ -103,24 +103,43 @@ export function draftFieldsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
   return a.to === b.to && a.cc === b.cc && a.bcc === b.bcc && a.subject === b.subject && a.body === b.body;
 }
 
+// Opening tag of a client's quoted-history container. Matches the class as one
+// token of a multi-class attribute (Gmail now emits
+// `class="gmail_quote gmail_quote_container"`), quoted-printable `class=3D"`,
+// Apple Mail's `<blockquote type="cite">` and Outlook's reply header.
+const HTML_QUOTE_START_RE = new RegExp(
+  [
+    String.raw`<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'][^"']*\b(?:gmail_quote|yahoo_quoted|moz-cite-prefix)\b`,
+    String.raw`<blockquote\b[^>]*\btype=(?:3D)?["']cite["']`,
+    String.raw`<div\b[^>]*\bid=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']`,
+  ].join("|"),
+  "i",
+);
+
+// "On <date>, <name> <email> wrote:" - the name/email can carry markup
+// (`<a href="mailto:...">`) and the line can wrap, so allow tags and newlines.
+const HTML_ON_WROTE_RE = /(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*On\s[\s\S]{10,300}?\swrote:/i;
+
 export function splitHtmlAtQuote(html: string): { main: string; quoted: string | null } {
-  const markers = ['<div class="gmail_quote"', '<blockquote class="gmail_quote"', '<div class=3D"gmail_quote"'];
-  for (const marker of markers) {
-    const idx = html.indexOf(marker);
-    if (idx > 0) return { main: html.slice(0, idx), quoted: html.slice(idx) };
-  }
-  const onWroteRe = /(<br\s*\/?>[\s\S]{0,20}?On\s.{10,80}\s+wrote:\s*<br\s*\/?>)/i;
-  const m = onWroteRe.exec(html);
+  const start = HTML_QUOTE_START_RE.exec(html);
+  if (start && start.index > 0) return { main: html.slice(0, start.index), quoted: html.slice(start.index) };
+  const m = HTML_ON_WROTE_RE.exec(html);
   if (m && m.index > 50) return { main: html.slice(0, m.index), quoted: html.slice(m.index) };
   return { main: html, quoted: null };
 }
 
+// Plain-text attribution. Gmail hard-wraps text/plain at ~76 columns, so a long
+// name + address pushes "wrote:" onto the next line; check up to 3 lines joined.
+const TEXT_ON_WROTE_RE = /^On\s.{10,300}\swrote:\s*$/;
+
 export function splitTextAtQuote(text: string): { main: string; quoted: string | null } {
   const lines = text.split("\n");
-  const onWroteRe = /^On .{10,80} wrote:\s*$/;
-  for (let i = 0; i < lines.length; i++) {
-    if (onWroteRe.test(lines[i]) && i > 0)
-      return { main: lines.slice(0, i).join("\n"), quoted: lines.slice(i).join("\n") };
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].startsWith("On ")) continue;
+    for (let span = 1; span <= 3 && i + span <= lines.length; span++) {
+      if (TEXT_ON_WROTE_RE.test(lines.slice(i, i + span).join(" ")))
+        return { main: lines.slice(0, i).join("\n"), quoted: lines.slice(i).join("\n") };
+    }
   }
   let firstQ = -1;
   for (let i = 0; i < lines.length; i++) {
