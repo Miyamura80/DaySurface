@@ -49,7 +49,9 @@ bash down.sh                 # stop test services  (down.sh --reset also drops t
 **Video preview:** set `RECORD_VIDEO_DIR=<dir>` on `run_test.sh` to record the Xvfb
 display to `<dir>/<scenario>.mp4` (ffmpeg `x11grab`, niced, ultrafast; override the
 binary with `FFMPEG=`). Each captured state lingers 1.5s so a human can follow it,
-and the drive waits for the app iframe to be laid out before the first shot.
+and the drive first waits (up to 15s) until every iframe from the app up to
+the window has a bounding box at least 150px tall, so the video does not open
+on a blank strip.
 Playwright's own `recordVideo` is not used: on Electron it stalls the first
 window's load. Scenarios with an `interact` block also write
 `shot_<scenario>_before.png` (pre-click) next to the post-click shot. Each `run_test.sh` writes a
@@ -111,7 +113,9 @@ Heavy tier - **not** in `make ci` (which stays Node/Rust/Electron-free):
   workspace pins `engines` (currently Node 24, pnpm >= 10.30); when the system
   toolchain is older, `setup.sh` installs a checksum-verified Node from
   `nodejs.org` plus a matching pnpm into `$E2E_HOME/node`, and `lib.sh` puts it
-  first on `PATH`. `setup.sh`
+  first on `PATH`. That download needs `nodejs.org` on the allowlist (only
+  when the system Node is too old; the fetch fails loudly, with timeouts, if
+  the host is blocked). `setup.sh`
   needs no egress-blocked paths - it uses `git clone` + the official release assets.
 
 ## How a scenario works

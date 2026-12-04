@@ -103,22 +103,31 @@ export function draftFieldsEqual(a: ComposerDraft, b: ComposerDraft): boolean {
   return a.to === b.to && a.cc === b.cc && a.bcc === b.bcc && a.subject === b.subject && a.body === b.body;
 }
 
-// Opening tag of a client's quoted-history container. Matches the class as one
-// token of a multi-class attribute (Gmail now emits
-// `class="gmail_quote gmail_quote_container"`), quoted-printable `class=3D"`,
-// Apple Mail's `<blockquote type="cite">` and Outlook's reply header.
+// Mirrored server-side in services/gmail_messages_svc.py (strip_quoted_replies)
+// so the model-facing thread drops exactly what the reader folds.
+//
+// Opening tag of a client's quoted-history container. The class must be a
+// whole token of the attribute (Gmail now emits
+// `class="gmail_quote gmail_quote_container"`), incl. quoted-printable
+// `class=3D"`; also Apple Mail's `<blockquote type="cite">` and Outlook's
+// reply header.
 const HTML_QUOTE_START_RE = new RegExp(
   [
-    String.raw`<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'][^"']*\b(?:gmail_quote|yahoo_quoted|moz-cite-prefix)\b`,
+    String.raw`<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'](?:[^"']*\s)?(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])`,
     String.raw`<blockquote\b[^>]*\btype=(?:3D)?["']cite["']`,
     String.raw`<div\b[^>]*\bid=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']`,
   ].join("|"),
   "i",
 );
 
-// "On <date>, <name> <email> wrote:" - the name/email can carry markup
-// (`<a href="mailto:...">`) and the line can wrap, so allow tags and newlines.
-const HTML_ON_WROTE_RE = /(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*On\s[\s\S]{10,300}?\swrote:/i;
+// An attribution always carries a date or time ("On Sun, 29 Nov 2026 at
+// 22:18, ... wrote:"); requiring one keeps prose like "On reflection, as Bob
+// wrote: ..." in the message.
+const ATTRIBUTION = String.raw`On\s[\s\S]{0,150}?(?:\d{4}|\d{1,2}:\d{2})[\s\S]{0,200}?\swrote:`;
+
+// The name/email can carry markup (`<a href="mailto:...">`) and the line can
+// wrap, so tags and newlines are allowed; it must end at a tag or the end.
+const HTML_ON_WROTE_RE = new RegExp(String.raw`(?:<br\s*\/?>|<div[^>]*>|<p[^>]*>)\s*${ATTRIBUTION}\s*(?=<|$)`, "i");
 
 export function splitHtmlAtQuote(html: string): { main: string; quoted: string | null } {
   const start = HTML_QUOTE_START_RE.exec(html);
@@ -129,15 +138,17 @@ export function splitHtmlAtQuote(html: string): { main: string; quoted: string |
 }
 
 // Plain-text attribution. Gmail hard-wraps text/plain at ~76 columns, so a long
-// name + address pushes "wrote:" onto the next line; check up to 3 lines joined.
-const TEXT_ON_WROTE_RE = /^On\s.{10,300}\swrote:\s*$/;
+// name + address pushes "wrote:" onto the next line; check up to 3 lines joined
+// (CRs dropped, so CRLF bodies match too).
+const TEXT_ON_WROTE_RE = new RegExp(String.raw`^${ATTRIBUTION}\s*$`);
 
 export function splitTextAtQuote(text: string): { main: string; quoted: string | null } {
   const lines = text.split("\n");
   for (let i = 1; i < lines.length; i++) {
     if (!lines[i].startsWith("On ")) continue;
     for (let span = 1; span <= 3 && i + span <= lines.length; span++) {
-      if (TEXT_ON_WROTE_RE.test(lines.slice(i, i + span).join(" ")))
+      const candidate = lines.slice(i, i + span).join(" ").replace(/\r/g, "");
+      if (TEXT_ON_WROTE_RE.test(candidate))
         return { main: lines.slice(0, i).join("\n"), quoted: lines.slice(i).join("\n") };
     }
   }

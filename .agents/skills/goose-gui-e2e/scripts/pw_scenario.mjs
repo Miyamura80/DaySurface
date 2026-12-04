@@ -186,9 +186,10 @@ const satisfied = (got, interact) =>
   (!interact.fill || got.fill === interact.fill.value) && (!interact.check || got.check === true);
 
 let recorder = null;
+const videoOut = VIDEO_DIR ? path.join(VIDEO_DIR, `${name}.mp4`) : null;
 if (VIDEO_DIR) {
   mkdirSync(VIDEO_DIR, { recursive: true });
-  const out = path.join(VIDEO_DIR, `${name}.mp4`);
+  const out = videoOut;
   // Size matches run_test.sh's `xvfb-run -screen 0 1500x1000x24`.
   // Lowest priority + cheapest encode: a busy encoder starves the host and the
   // app iframe can stay a collapsed strip until the next re-layout.
@@ -202,18 +203,28 @@ const stopRecorder = () => new Promise((resolve) => {
   if (!recorder || recorder.exitCode !== null) return resolve();
   recorder.on("exit", resolve);
   recorder.stdin.end("q"); // ffmpeg finalises the mp4 on 'q'
-  setTimeout(() => { recorder.kill("SIGINT"); resolve(); }, 10000);
+  setTimeout(() => { recorder?.kill("SIGINT"); resolve(); }, 10000);
 });
+// A recording was asked for, so a run without one is not a pass: `nice` hides
+// a missing or broken ffmpeg behind a normal spawn, so check the output.
+const videoMissing = () => videoOut !== null && !existsSync(videoOut);
 
 // Upstream renamed the dev bundle main.js -> main.cjs; take whichever exists.
 const DESK_MAIN = [".vite/build/main.cjs", ".vite/build/main.js"]
   .map((f) => `${GOOSE_SRC}/ui/desktop/${f}`)
   .find((f) => existsSync(f)) || `${GOOSE_SRC}/ui/desktop/.vite/build/main.js`;
-const app = await electron.launch({
-  executablePath: `${GOOSE_SRC}/ui/node_modules/electron/dist/electron`,
-  args: [DESK_MAIN, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-  env, timeout: 90000,
-});
+let app;
+try {
+  app = await electron.launch({
+    executablePath: `${GOOSE_SRC}/ui/node_modules/electron/dist/electron`,
+    args: [DESK_MAIN, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+    env, timeout: 90000,
+  });
+} catch (e) {
+  console.log("DRIVE: ERROR launch:", e.message.split("\n")[0]);
+  await stopRecorder(); // never leave ffmpeg recording past a failed launch
+  process.exit(1);
+}
 let ok = false;
 try {
   let win = await app.firstWindow();
@@ -428,5 +439,9 @@ try {
   await linger(app.windows()[0] || { waitForTimeout: (ms) => new Promise((r) => setTimeout(r, ms)) });
   await stopRecorder();
   await app.close();
+}
+if (ok && videoMissing()) {
+  console.log(`DRIVE: FAIL (RECORD_VIDEO_DIR set but no video at ${videoOut})`);
+  ok = false;
 }
 process.exit(ok ? 0 : 1);

@@ -36,7 +36,8 @@ mkdir -p "$E2E_HOME"
 # sandbox ships. setup.sh installs a matching toolchain here when the system
 # one is too old; put it first on PATH so every script (vite, forge) uses it.
 : "${E2E_NODE_DIR:=$E2E_HOME/node}"
-[ -x "$E2E_NODE_DIR/bin/node" ] && PATH="$E2E_NODE_DIR/bin:$PATH"
+# (bin/ may hold only pnpm, when the system Node was already new enough.)
+[ -d "$E2E_NODE_DIR/bin" ] && PATH="$E2E_NODE_DIR/bin:$PATH"
 
 # Goose's dev main-process bundle was renamed main.js -> main.cjs upstream;
 # resolve whichever this checkout builds.

@@ -91,6 +91,15 @@ describe("splitHtmlAtQuote", () => {
     expect(splitHtmlAtQuote(reply + quote).quoted).toBe(quote);
   });
 
+  it("does not treat a class that merely contains gmail_quote as the quote", () => {
+    expect(splitHtmlAtQuote(reply + '<div class="foo-gmail_quote">kept</div>').quoted).toBeNull();
+  });
+
+  it("keeps an undated 'On ... wrote:' paragraph in the message", () => {
+    const html = reply + "<p>On reflection, as Bob wrote: the plan holds.</p>";
+    expect(splitHtmlAtQuote(html).quoted).toBeNull();
+  });
+
   it("leaves a message without history whole", () => {
     expect(splitHtmlAtQuote(reply)).toEqual({ main: reply, quoted: null });
   });
@@ -110,7 +119,19 @@ describe("splitTextAtQuote", () => {
     ].join("\n");
     const { main, quoted } = splitTextAtQuote(text);
     expect(main).toBe("Next Friday works best for me.\n\nKind regards,\nEito\n");
-    expect(quoted?.startsWith("On Sun, 29 Nov")).toBe(true);
+    expect(quoted).toBe(
+      "On Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova <olga@example.com>\nwrote:\n> Dear Joseph and Eito,",
+    );
+  });
+
+  it("folds a wrapped attribution in a CRLF body", () => {
+    const text = "Thanks!\r\n\r\nOn Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova <olga@example.com>\r\nwrote:\r\n> Dear Eito,";
+    expect(splitTextAtQuote(text).main).toBe("Thanks!\r\n\r");
+  });
+
+  it("does not fold prose that ends a line with wrote:", () => {
+    const text = "Hi,\nOn reflection, the report Bob wrote:\nit needs work.";
+    expect(splitTextAtQuote(text).quoted).toBeNull();
   });
 
   it("does not fold a sentence that merely starts with On", () => {

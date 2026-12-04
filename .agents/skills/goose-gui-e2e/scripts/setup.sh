@@ -90,11 +90,11 @@ PNPM_WANT="$(python3 -c "import json,re,sys;e=json.load(open(sys.argv[1])).get('
 node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
 if [ "$(node_major)" -lt "$NODE_WANT" ]; then
   log "system Node $(node -v 2>/dev/null) < required $NODE_WANT; installing Node $NODE_WANT into $E2E_NODE_DIR"
-  NV="$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c "import json,sys;print(next(r['version'] for r in json.load(sys.stdin) if r['version'].startswith('v$NODE_WANT.')))")"
+  NV="$(curl -fsSL --connect-timeout 20 --max-time 60 https://nodejs.org/dist/index.json | python3 -c "import json,sys;print(next(r['version'] for r in json.load(sys.stdin) if r['version'].startswith('v$NODE_WANT.')))")"
   ND="$E2E_HOME/node-dl"; mkdir -p "$ND"
   TGZ="node-$NV-linux-x64.tar.xz"
-  curl -fsSL -o "$ND/$TGZ" "https://nodejs.org/dist/$NV/$TGZ"
-  curl -fsSL -o "$ND/SHASUMS256.txt" "https://nodejs.org/dist/$NV/SHASUMS256.txt"
+  curl -fsSL --connect-timeout 20 --max-time 600 -o "$ND/$TGZ" "https://nodejs.org/dist/$NV/$TGZ"
+  curl -fsSL --connect-timeout 20 --max-time 60 -o "$ND/SHASUMS256.txt" "https://nodejs.org/dist/$NV/SHASUMS256.txt"
   ( cd "$ND" && grep " $TGZ\$" SHASUMS256.txt | sha256sum -c - ) || { echo "FATAL: Node checksum mismatch"; exit 1; }
   rm -rf "$E2E_NODE_DIR"; mkdir -p "$E2E_NODE_DIR"
   tar -xJf "$ND/$TGZ" -C "$E2E_NODE_DIR" --strip-components=1
@@ -102,8 +102,10 @@ if [ "$(node_major)" -lt "$NODE_WANT" ]; then
 fi
 if [ -n "$PNPM_WANT" ] && ! python3 -c "import sys;a,b=(tuple(map(int,v.split('.')[:3])) for v in sys.argv[1:]);sys.exit(a<b)" "$(pnpm -v 2>/dev/null || echo 0.0.0)" "$PNPM_WANT"; then
   log "pnpm $(pnpm -v 2>/dev/null) < required $PNPM_WANT; installing pnpm into $E2E_NODE_DIR"
-  [ -x "$E2E_NODE_DIR/bin/node" ] || { echo "FATAL: need $E2E_NODE_DIR toolchain for pnpm"; exit 1; }
-  "$E2E_NODE_DIR/bin/npm" i -g --prefix "$E2E_NODE_DIR" "pnpm@^${PNPM_WANT%%.*}" >/dev/null
+  # Whichever npm is first on PATH: the local Node's if 2b installed one,
+  # else the system's (its Node already meets the engines).
+  npm i -g --prefix "$E2E_NODE_DIR" "pnpm@^${PNPM_WANT%%.*}" >/dev/null
+  PATH="$E2E_NODE_DIR/bin:$PATH"; export PATH
 fi
 log "toolchain: node $(node -v), pnpm $(pnpm -v)"
 

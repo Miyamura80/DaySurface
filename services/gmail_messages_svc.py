@@ -100,36 +100,63 @@ def _message_summary_from_metadata(msg: dict[str, Any]) -> GmailMessageSummary:
 
 
 # Quoted-history markers, mirrored from the inbox app's splitHtmlAtQuote /
-# splitTextAtQuote (mcp_server/apps/gmail_inbox/src/Inbox.tsx) so the server-side
-# collapse matches what the reader UI hides behind its "..." toggle.
-_HTML_QUOTE_MARKERS = (
-    '<div class="gmail_quote"',
-    '<blockquote class="gmail_quote"',
-    '<div class=3D"gmail_quote"',
+# splitTextAtQuote (mcp_server/apps/gmail_inbox/src/helpers.ts) so the
+# server-side collapse matches what the reader UI hides behind its "..." toggle.
+#
+# A client's quoted-history container: the class must be a whole token (Gmail
+# emits ``class="gmail_quote gmail_quote_container"``), incl. quoted-printable
+# ``class=3D"``; also Apple Mail's cite blockquote and Outlook's reply header.
+_HTML_QUOTE_START_RE = re.compile(
+    "|".join(
+        (
+            r"""<(?:div|blockquote)\b[^>]*\bclass=(?:3D)?["'](?:[^"']*\s)?"""
+            r"""(?:gmail_quote|yahoo_quoted|moz-cite-prefix)(?=["'\s])""",
+            r"""<blockquote\b[^>]*\btype=(?:3D)?["']cite["']""",
+            r"""<div\b[^>]*\bid=(?:3D)?["'](?:divRplyFwdMsg|appendonsend)["']""",
+        )
+    ),
+    re.IGNORECASE,
 )
+# An attribution carries a date or time; requiring one keeps prose like
+# "On reflection, as Bob wrote: ..." in the message.
+_ATTRIBUTION = r"On\s[\s\S]{0,150}?(?:\d{4}|\d{1,2}:\d{2})[\s\S]{0,200}?\swrote:"
 _ON_WROTE_HTML_RE = re.compile(
-    r"(<br\s*/?>[\s\S]{0,20}?On\s.{10,80}\s+wrote:\s*<br\s*/?>)", re.IGNORECASE
+    rf"(?:<br\s*/?>|<div[^>]*>|<p[^>]*>)\s*{_ATTRIBUTION}\s*(?=<|$)", re.IGNORECASE
 )
-_ON_WROTE_TEXT_RE = re.compile(r"^On .{10,80} wrote:\s*$")
+_ON_WROTE_TEXT_RE = re.compile(rf"^{_ATTRIBUTION}\s*$")
+# Gmail hard-wraps text/plain at ~76 columns, so a long name + address pushes
+# "wrote:" onto a following line.
+_ATTRIBUTION_MAX_LINES = 3
 
 
 def _strip_quoted_html(html: str) -> str:
     """Return ``html`` with the quoted prior-message chain removed."""
-    for marker in _HTML_QUOTE_MARKERS:
-        idx = html.find(marker)
-        if idx > 0:
-            return html[:idx]
+    start = _HTML_QUOTE_START_RE.search(html)
+    if start and start.start() > 0:
+        return html[: start.start()]
     m = _ON_WROTE_HTML_RE.search(html)
     if m and m.start() > 50:
         return html[: m.start()]
     return html
 
 
+def _attribution_starts_at(lines: list[str], i: int) -> bool:
+    if not lines[i].startswith("On "):
+        return False
+    for span in range(1, _ATTRIBUTION_MAX_LINES + 1):
+        if i + span > len(lines):
+            break
+        candidate = " ".join(lines[i : i + span]).replace("\r", "")
+        if _ON_WROTE_TEXT_RE.match(candidate):
+            return True
+    return False
+
+
 def _strip_quoted_text(text: str) -> str:
     """Return plain-text ``text`` with the quoted prior-message chain removed."""
     lines = text.split("\n")
-    for i, line in enumerate(lines):
-        if i > 0 and _ON_WROTE_TEXT_RE.match(line):
+    for i in range(1, len(lines)):
+        if _attribution_starts_at(lines, i):
             return "\n".join(lines[:i])
     first_q = -1
     for i, line in enumerate(lines):

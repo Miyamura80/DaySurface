@@ -62,6 +62,8 @@ from services.gmail_drafts_svc import (
 from services.gmail_messages_svc import (
     GmailThreadModifyInput,
     _mailbox_query,
+    _strip_quoted_html,
+    _strip_quoted_text,
     gmail_archive_thread,
     gmail_get_attachment,
     gmail_get_thread,
@@ -764,7 +766,7 @@ class TestGmailGetThread(TestTemplate):
         assert "cid:logo1" not in body_html
 
     def test_strip_quoted_replies_drops_history(self):
-        body = "My new reply\nOn Mon, someone <a@x.com> wrote:\n> old line\n> more"
+        body = "My new reply\nOn Mon, 1 Dec 2026 at 10:00, someone <a@x.com> wrote:\n> old line\n> more"
         thread_payload = {
             "id": "t-q",
             "messages": [
@@ -780,8 +782,29 @@ class TestGmailGetThread(TestTemplate):
         thread, _mock = self._run_get_thread(thread_payload, strip_quoted_replies=True)
         assert thread.messages[0].body_text == "My new reply"
 
+    def test_strip_matches_the_reader_on_modern_gmail_markup(self):
+        reply = '<div dir="ltr">Next Friday works for me. Kind regards, Eito</div><br>'
+        quote = (
+            '<div class="gmail_quote gmail_quote_container"><div class="gmail_attr">'
+            "On Sun, 29 Nov 2026 at 22:18, Olga wrote:</div><blockquote>Dear Eito"
+            "</blockquote></div>"
+        )
+        assert _strip_quoted_html(reply + quote) == reply
+        # A class that only contains the marker is not the quote container.
+        kept = reply + '<div class="foo-gmail_quote">kept</div>'
+        assert _strip_quoted_html(kept) == kept
+        # Undated "On ... wrote:" prose stays.
+        prose = reply + "<p>On reflection, as Bob wrote: the plan holds.</p>"
+        assert _strip_quoted_html(prose) == prose
+        # Gmail wraps a long attribution; CRLF bodies too.
+        wrapped = (
+            "Thanks!\r\nOn Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova "
+            "<olga@example.com>\r\nwrote:\r\n> Dear Eito,"
+        )
+        assert _strip_quoted_text(wrapped) == "Thanks!\r"
+
     def test_quoted_replies_kept_by_default(self):
-        body = "My new reply\nOn Mon, someone <a@x.com> wrote:\n> old line\n> more"
+        body = "My new reply\nOn Mon, 1 Dec 2026 at 10:00, someone <a@x.com> wrote:\n> old line\n> more"
         thread_payload = {
             "id": "t-q",
             "messages": [
