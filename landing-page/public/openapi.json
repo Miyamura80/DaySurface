@@ -4785,10 +4785,11 @@
         "enum": [
           "curated",
           "stale",
+          "replied",
           "uncurated"
         ],
         "title": "LedgerStatus",
-        "description": "Per-thread freshness annotation computed on read (not stored).\n\n- ``curated``   - a fresh ledger row exists for the thread.\n- ``stale``     - a ledger row exists but the thread's Gmail historyId has\n  advanced past the curated watermark (needs re-reasoning).\n- ``uncurated`` - no ledger row (or a ``pending`` one); never judged."
+        "description": "Per-thread freshness annotation computed on read (not stored).\n\n- ``curated``   - a fresh ledger row exists for the thread.\n- ``stale``     - a ledger row exists but someone else sent a message\n  after the verdict was banked (needs re-reasoning). Read/label changes,\n  drafts and the user's own replies never make a row stale.\n- ``replied``   - the user sent a reply after the verdict and nobody has\n  written since, so a ``needs_reply`` verdict is already handled.\n- ``uncurated`` - no ledger row (or a ``pending`` one); never judged."
       },
       "PaymentRequirementRequest": {
         "properties": {

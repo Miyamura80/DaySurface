@@ -56,17 +56,27 @@ class TestHistoryPrefilter(CurationReadHarness, TestTemplate):
             assert res.records[0].ledger_status == LedgerStatus.stale
             assert self.fetched_ids == [["t1"]]
 
-    def test_own_reply_or_draft_needs_no_thread_fetch(self):
+    def test_draft_needs_no_thread_fetch(self):
         with _patch_db(), _patch_fernet():
             upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
             res = self._run_get(
                 [_stub("t1", "150")],
-                history={
-                    "100": [_added("110", "t1", "DRAFT"), _added("120", "t1", "SENT")]
-                },
+                history={"100": [_added("110", "t1", "DRAFT")]},
             )
             assert res.records[0].ledger_status == LedgerStatus.curated
             assert self.fetched_ids == []
+
+    def test_own_reply_is_fetched_and_reads_replied(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            # Only a fetch can tell a sent reply answered the thread.
+            res = self._run_get(
+                [_stub("t1", "150")],
+                threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]},
+                history={"100": [_added("120", "t1", "SENT")]},
+            )
+            assert res.records[0].ledger_status == LedgerStatus.replied
+            assert self.fetched_ids == [["t1"]]
 
     def test_message_added_before_a_rows_curation_is_ignored(self):
         with _patch_db(), _patch_fernet():

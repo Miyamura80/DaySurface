@@ -46,3 +46,9 @@ def is_incoming(msg: dict[str, Any]) -> bool:
     # Category-tab mail is outside triage (see curation_status.is_triageable),
     # so it can't make a verdict stale.
     return may_be_incoming(msg) and not _labels(msg) & EXCLUDED_CATEGORY_IDS
+
+
+def is_outgoing(msg: dict[str, Any]) -> bool:
+    """A message the user sent to someone else (not a draft, not to themselves)."""
+    labels = _labels(msg)
+    return SENT_LABEL_ID in labels and not labels & {DRAFT_LABEL_ID, INBOX_LABEL_ID}

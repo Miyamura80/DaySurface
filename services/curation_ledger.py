@@ -194,6 +194,9 @@ class LedgerRowStatus(NamedTuple):
     # after this makes the row stale. For a dismissed row it is never earlier
     # than the dismissal, so undoing mark-done does not resurface the thread.
     watermark: datetime | None
+    # When the verdict was banked. ``watermark`` only covers incoming mail, so
+    # a reply the user sent before this was already in front of the curator.
+    decided_at: datetime | None = None
 
 
 def load_status_map(
@@ -232,7 +235,9 @@ def load_status_map(
             # updated_at of a dismissed row is the dismissal: a re-save would
             # have set the state back to curated.
             watermark = max(filter(None, (watermark, dismissed_at)))
-        out[tid] = LedgerRowStatus(CurationState(state), hist, watermark)
+        out[tid] = LedgerRowStatus(
+            CurationState(state), hist, watermark, as_utc(curated_at)
+        )
     return out
 
 
@@ -351,6 +356,33 @@ def mark_state_best_effort(
             thread_id,
             exc,
         )
+
+
+def clear_draft_best_effort(user_id: str, *draft_ids: str) -> None:
+    """Drop each of ``draft_ids`` from any ledger row that points at it, in one update.
+
+    Called once the draft is sent or discarded, so the triage view stops
+    showing a draft that no longer exists. Best-effort, like
+    ``mark_state_best_effort``: the Gmail action already succeeded.
+    """
+    try:
+        with _session() as session:
+            session.query(ThreadCuration).filter(
+                ThreadCuration.user_id == user_id,
+                ThreadCuration.draft_id.in_(draft_ids),
+            ).update(
+                # Keep updated_at: for a dismissed row it is the dismissal
+                # watermark, which a draft cleanup must not move.
+                {
+                    ThreadCuration.draft_id: None,
+                    ThreadCuration.updated_at: ThreadCuration.updated_at,
+                },
+                synchronize_session=False,
+            )
+            session.commit()
+    # RuntimeError: no ledger database configured (db.engine), nothing to clear.
+    except (SQLAlchemyError, RuntimeError) as exc:
+        log.warning("Ledger draft clear failed for drafts {}: {}", draft_ids, exc)
 
 
 def purge_user(user_id: str) -> int:

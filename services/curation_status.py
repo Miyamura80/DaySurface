@@ -3,6 +3,8 @@
 Both questions turn on the same idea, an *incoming* message: one someone else
 sent (or the user sent to themselves). The user's own replies and drafts are
 not incoming, so they never reopen a resolved thread or invalidate a verdict.
+A reply the user sent after the verdict, with nothing incoming since, instead
+reads as ``replied``: the verdict stands, but its "needs reply" is handled.
 
 - Open inbox: Gmail matches ``in:inbox -label:"MCP/Done"`` one message at a
   time, so a thread qualifies when some message is in INBOX without MCP/Done.
@@ -43,8 +45,9 @@ from services.gmail_curate_svc import (
 from services.gmail_message_roles import (
     EXCLUDED_CATEGORY_IDS,
     INBOX_LABEL_ID,
+    is_draft,
     is_incoming,
-    may_be_incoming,
+    is_outgoing,
 )
 from services.gmail_messages_svc import _find_mcp_done_label, _internal_date_to_dt
 
@@ -59,6 +62,17 @@ def newest_incoming_at(messages: list[dict[str, Any]]) -> datetime | None:
         at
         for msg in messages
         if is_incoming(msg)
+        and (at := _internal_date_to_dt(msg.get("internalDate"))) is not None
+    ]
+    return max(times, default=None)
+
+
+def newest_outgoing_at(messages: list[dict[str, Any]]) -> datetime | None:
+    """Send time of the user's newest reply in the thread."""
+    times = [
+        at
+        for msg in messages
+        if is_outgoing(msg)
         and (at := _internal_date_to_dt(msg.get("internalDate"))) is not None
     ]
     return max(times, default=None)
@@ -99,19 +113,32 @@ def ledger_status_for(
     current_history_id: str | None,
     newest_incoming: datetime | None,
     *,
+    newest_outgoing: datetime | None = None,
     check_freshness: bool = True,
 ) -> LedgerStatus:
     """Freshness of one ledger row for a thread in the triageable inbox.
 
-    ``newest_incoming`` is only consulted when the historyId moved; pass
-    ``None`` when it was not fetched, which then reads as stale rather than
-    risk hiding a new reply.
+    ``newest_incoming`` / ``newest_outgoing`` are only consulted when the
+    historyId moved; pass ``None`` when the thread was not fetched, which then
+    reads as stale rather than risk hiding a new reply.
     """
     if row is None or row.state == CurationState.pending:
         return LedgerStatus.uncurated
     if not check_freshness or not _history_moved(row, current_history_id):
         return LedgerStatus.curated
-    if newest_incoming is None or row.watermark is None:
+    if row.watermark is None:
+        return LedgerStatus.stale
+    # The user answered after the verdict was banked and nobody has written
+    # since: the thread is handled, whatever arrived between verdict and reply.
+    # An equal timestamp can't prove the reply came last, so it doesn't count.
+    decided = max(filter(None, (row.watermark, row.decided_at)))
+    if (
+        newest_outgoing is not None
+        and newest_outgoing > decided
+        and (newest_incoming is None or newest_outgoing > newest_incoming)
+    ):
+        return LedgerStatus.replied
+    if newest_incoming is None:
         return LedgerStatus.stale
     if newest_incoming > row.watermark:
         return LedgerStatus.stale
@@ -126,7 +153,10 @@ def _as_int(value: str | None) -> int | None:
 
 
 def _added_since(svc: Any, start: int, budget: QuotaBudget) -> dict[str, int]:
-    """Per thread, the newest history id that added a possibly incoming message.
+    """Per thread, the newest history id that added a sent or received message.
+
+    Drafts are skipped. The user's own sent replies count: they can turn a
+    verdict ``replied``, which only a fetch can tell.
 
     Covers everything after ``start``. Raises ``HistoryGoneError`` or
     ``HistoryTooLargeError`` when the history can't show a thread got nothing new.
@@ -146,7 +176,7 @@ def _added_since(svc: Any, start: int, budget: QuotaBudget) -> dict[str, int]:
             for added in record.get("messagesAdded") or []:
                 msg = added.get("message") or {}
                 tid = msg.get("threadId")
-                if tid and may_be_incoming(msg):
+                if tid and not is_draft(msg):
                     newest[tid] = max(newest.get(tid, at), at)
     return newest
 
@@ -191,7 +221,7 @@ def _nothing_new(
     status_map: dict[str, LedgerRowStatus],
     budget: QuotaBudget,
 ) -> set[str]:
-    """The ``thread_ids`` with no possibly incoming message since curation.
+    """The ``thread_ids`` with no message (sent or received) since curation.
 
     A row's ``curated_history_id`` covers every message its verdict accounts
     for (``inbox_save_curation`` keeps the older id when mail lands mid-save),
@@ -246,14 +276,18 @@ def resolve_statuses(
     to_fetch = budget.take([t for t in moved if t not in cleared], THREADS_GET_UNITS)
     fetched = _batch_get_threads(svc, to_fetch, fmt="minimal") if to_fetch else {}
     newest = {
-        tid: newest_incoming_at(thread.get("messages") or [])
+        tid: (
+            newest_incoming_at(thread.get("messages") or []),
+            newest_outgoing_at(thread.get("messages") or []),
+        )
         for tid, thread in fetched.items()
     }
     return {
         tid: ledger_status_for(
             status_map.get(tid),
             hist,
-            newest.get(tid),
+            newest.get(tid, (None, None))[0],
+            newest_outgoing=newest.get(tid, (None, None))[1],
             check_freshness=check_freshness,
         )
         for tid, hist in effective_hist.items()
@@ -312,6 +346,7 @@ class BeyondScan:
                 rows.get(tid),
                 None if hist is None else str(hist),
                 newest_incoming_at(messages),
+                newest_outgoing=newest_outgoing_at(messages),
                 check_freshness=self._check_freshness,
             )
         return out

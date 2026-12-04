@@ -30,6 +30,7 @@ from loguru import logger as log
 
 from models.curation import (
     CoverageSummary,
+    CurationRecord,
     GetCurationInput,
     GetCurationResult,
     InboxSearchInput,
@@ -44,6 +45,7 @@ from services._gmail_history import HistoryGoneError, iter_history_pages
 from services._gmail_quota import QuotaBudget
 from services.curation_ledger import (
     as_utc,
+    clear_draft_best_effort,
     list_record_ids,
     list_records,
     load_status_map,
@@ -54,6 +56,7 @@ from services.curation_status import (
     is_triageable,
     ledger_status_for,
     newest_incoming_at,
+    newest_outgoing_at,
     resolve_statuses,
 )
 from services.gmail_curate_svc import (
@@ -190,7 +193,9 @@ def _changed_thread_ids(
         "the user resolved (gmail_mark_thread_done) or archived are omitted until "
         "someone sends a new message on them (include_inactive=true also returns "
         "them, flagged stale). For inbox threads, 'stale' means someone else "
-        "wrote since the verdict. Call this FIRST for any 'what's important / triage my inbox' "
+        "wrote since the verdict; 'replied' means the user sent a reply after the "
+        "verdict and nobody has written since, so a needs_reply verdict is already "
+        "handled (its draft_id is dropped: that draft was sent). Call this FIRST for any 'what's important / triage my inbox' "
         "request. If coverage shows many uncurated or stale threads and the user "
         "wants a thorough pass, go deeper with inbox_search + inbox_save_curation; "
         "otherwise answer directly from these banked verdicts."
@@ -222,7 +227,8 @@ def inbox_get_curation(input: GetCurationInput) -> GetCurationResult:
     # (independent of the display filter / limit below).
     counts = [statuses[tid] for tid in inbox_ids[:_COVERAGE_STUB_CAP]]
     coverage = CoverageSummary(
-        curated=counts.count(LedgerStatus.curated),
+        # A replied row is a fresh verdict the user has since acted on.
+        curated=counts.count(LedgerStatus.curated) + counts.count(LedgerStatus.replied),
         stale=counts.count(LedgerStatus.stale),
         uncurated=counts.count(LedgerStatus.uncurated),
     )
@@ -280,7 +286,26 @@ def inbox_get_curation(input: GetCurationInput) -> GetCurationResult:
         if len(kept) >= input.limit:
             break
 
+    _drop_sent_drafts(input.user_id, kept)
     return GetCurationResult(records=kept, coverage=coverage)
+
+
+def _drop_sent_drafts(user_id: str, records: list[CurationRecord]) -> None:
+    """Forget the draft on each replied record, in the response and the ledger.
+
+    The reply went out after the verdict, so the draft it suggested was sent
+    (or superseded), even when it was sent from Gmail rather than through us.
+    """
+    sent = [
+        rec
+        for rec in records
+        if rec.ledger_status == LedgerStatus.replied and rec.draft_id
+    ]
+    if not sent:
+        return
+    clear_draft_best_effort(user_id, *(rec.draft_id for rec in sent if rec.draft_id))
+    for rec in sent:
+        rec.draft_id = None
 
 
 # Ledger rows read (and, past a full scan, membership-checked) per page.
@@ -388,6 +413,7 @@ def inbox_search(input: InboxSearchInput) -> InboxSearchResult:
             status_map.get(tid),
             _history_str(thread.get("historyId")),
             newest_incoming_at(thread["messages"]),
+            newest_outgoing=newest_outgoing_at(thread["messages"]),
         )
         items.append(
             _search_item(

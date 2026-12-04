@@ -58,15 +58,21 @@ const BUCKET_CHIP: Record<string, LabelChip> = {
 // Map banked ledger records into the row shape the list already renders. The
 // ledger stores a summary + bucket rather than subject/sender, so the summary
 // becomes the primary line and the bucket + freshness become label chips.
+const REPLIED_CHIP: LabelChip = { name: "Replied", bg_color: "#e6f4ea", text_color: "#137333" };
+
+// ledger_status "replied": the user answered after the verdict and nobody has
+// written since. That fulfils "needs reply" and a suggested reply, so show it
+// instead of a call to action that already happened; other suggestions stand.
 export function curationToThreads(records: CurationRecord[]): CuratedThread[] {
   return records.map((r) => {
+    const replied = r.ledger_status === "replied";
     const labels: LabelChip[] = [];
-    const chip = r.bucket ? BUCKET_CHIP[r.bucket] : undefined;
+    const chip = replied ? REPLIED_CHIP : r.bucket ? BUCKET_CHIP[r.bucket] : undefined;
     if (chip) labels.push(chip);
     if (r.ledger_status === "stale")
       labels.push({ name: "Stale", bg_color: "#fef7e0", text_color: "#b06000" });
     const action =
-      r.suggested_action && r.suggested_action !== "none"
+      r.suggested_action && r.suggested_action !== "none" && !(replied && r.suggested_action === "reply")
         ? r.suggested_action.replace(/_/g, " ")
         : undefined;
     return {
