@@ -375,6 +375,9 @@ def sent_or_reraise(
     sent = find_sent(user_id, draft_id)
     if sent is None:
         raise exc
+    # A retried send whose first attempt went through: the ledger may still
+    # point at the draft if that attempt died before its own cleanup.
+    clear_draft_best_effort(user_id, draft_id)
     return sent
 
 

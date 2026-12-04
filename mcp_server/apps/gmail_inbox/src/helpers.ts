@@ -61,8 +61,8 @@ const BUCKET_CHIP: Record<string, LabelChip> = {
 const REPLIED_CHIP: LabelChip = { name: "Replied", bg_color: "#e6f4ea", text_color: "#137333" };
 
 // ledger_status "replied": the user answered after the verdict and nobody has
-// written since. The verdict's "needs reply" and suggested action are done, so
-// show that instead of a call to action that has already happened.
+// written since. That fulfils "needs reply" and a suggested reply, so show it
+// instead of a call to action that already happened; other suggestions stand.
 export function curationToThreads(records: CurationRecord[]): CuratedThread[] {
   return records.map((r) => {
     const replied = r.ledger_status === "replied";
@@ -72,7 +72,7 @@ export function curationToThreads(records: CurationRecord[]): CuratedThread[] {
     if (r.ledger_status === "stale")
       labels.push({ name: "Stale", bg_color: "#fef7e0", text_color: "#b06000" });
     const action =
-      !replied && r.suggested_action && r.suggested_action !== "none"
+      r.suggested_action && r.suggested_action !== "none" && !(replied && r.suggested_action === "reply")
         ? r.suggested_action.replace(/_/g, " ")
         : undefined;
     return {

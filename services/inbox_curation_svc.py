@@ -54,6 +54,7 @@ from services.curation_status import (
     is_triageable,
     ledger_status_for,
     newest_incoming_at,
+    newest_outgoing_at,
     resolve_statuses,
 )
 from services.gmail_curate_svc import (
@@ -391,6 +392,7 @@ def inbox_search(input: InboxSearchInput) -> InboxSearchResult:
             status_map.get(tid),
             _history_str(thread.get("historyId")),
             newest_incoming_at(thread["messages"]),
+            newest_outgoing=newest_outgoing_at(thread["messages"]),
         )
         items.append(
             _search_item(

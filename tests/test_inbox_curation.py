@@ -498,6 +498,35 @@ class TestGetCuration(CurationReadHarness, TestTemplate):
             )
             assert res.records[0].ledger_status == LedgerStatus.stale
 
+    def test_reply_the_curator_already_saw_is_not_replied(self):
+        read_at = _EARLIER
+        replied_at = _EARLIER + timedelta(days=1)  # after seen_through, before the save
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1")],
+                history_ids={"t1": "100"},
+                seen_through={"t1": read_at},
+            )
+            # seen_through only covers incoming mail; the save time bounds what
+            # the curator could have seen, so this older reply is not news.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(read_at, "INBOX"), _msg_at(replied_at, "SENT")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.curated
+
+    def test_reply_and_incoming_at_the_same_instant_is_stale(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={"t1": [_msg_at(_LATER, "SENT"), _msg_at(_LATER, "INBOX")]},
+            )
+            assert res.records[0].ledger_status == LedgerStatus.stale
+
     def test_reply_before_the_verdict_is_already_accounted_for(self):
         with _patch_db(), _patch_fernet():
             upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
@@ -771,6 +800,38 @@ class TestInboxSearch(TestTemplate):
             assert by_id["fresh"].importance_prior is None
             assert res.current_history_id == "1000"
 
+    def test_answered_thread_reads_replied(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            fetched = self._fetched({"t1": "999"})
+            fetched["t1"]["messages"].append(_msg_at(_LATER, "SENT"))
+            with (
+                patch("services.inbox_curation_svc._get_gmail_client"),
+                patch(
+                    "services.inbox_curation_svc._build_label_lookups",
+                    return_value=({}, {}),
+                ),
+                patch(
+                    "services.inbox_curation_svc._search_thread_ids",
+                    return_value=["t1"],
+                ),
+                patch(
+                    "services.inbox_curation_svc._batch_get_threads",
+                    return_value=fetched,
+                ),
+                patch(
+                    "services.inbox_curation_svc._find_mcp_done_label",
+                    return_value=None,
+                ),
+                patch(
+                    "services.inbox_curation_svc._mailbox_history_id",
+                    return_value="1000",
+                ),
+            ):
+                res = inbox_search(InboxSearchInput(user_id="alice"))
+            # The deep search agrees with inbox_get_curation: answered, not stale.
+            assert res.items[0].ledger_status == LedgerStatus.replied
+
 
 # ---------------------------------------------------------------------------
 # US-007: action services update the ledger
@@ -872,11 +933,17 @@ class TestActionsUpdateLedger(TestTemplate):
             assert list_records("bob")[0].draft_id == "d1"
 
     def test_clear_draft_swallows_db_error(self):
-        with patch(
-            "services.curation_ledger._session",
-            side_effect=SQLAlchemyError("db down"),
-        ):
-            clear_draft_best_effort("alice", "d1")  # no raise
+        for exc in (SQLAlchemyError("db down"), RuntimeError("no BACKEND_DB_URI")):
+            with patch("services.curation_ledger._session", side_effect=exc):
+                clear_draft_best_effort("alice", "d1")  # no raise
+
+    def test_clear_draft_keeps_the_dismissal_watermark(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1", draft_id="d1")])
+            mark_state("alice", "t1", CurationState.dismissed)
+            before = load_status_map("alice", ["t1"])["t1"].watermark
+            clear_draft_best_effort("alice", "d1")
+            assert load_status_map("alice", ["t1"])["t1"].watermark == before
 
 
 # ---------------------------------------------------------------------------

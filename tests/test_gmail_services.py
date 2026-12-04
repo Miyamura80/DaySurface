@@ -41,6 +41,7 @@ from models.gmail import (
     GmailListInboxInput,
     GmailRemoveAttachmentInput,
     GmailSendInput,
+    GmailSendResult,
     GmailThread,
     GmailUpdateDraftInput,
 )
@@ -50,7 +51,11 @@ from services.gmail_attachments_svc import (
     gmail_remove_attachment,
 )
 from services.gmail_curate_svc import gmail_curate_inbox
-from services.gmail_draft_helpers import draft_thread_map, find_draft_id_for_thread
+from services.gmail_draft_helpers import (
+    DraftGoneError,
+    draft_thread_map,
+    find_draft_id_for_thread,
+)
 from services.gmail_drafts_svc import (
     gmail_compose,
     gmail_discard_draft,
@@ -58,6 +63,7 @@ from services.gmail_drafts_svc import (
     gmail_list_drafts,
     gmail_send,
     gmail_update_draft,
+    sent_or_reraise,
 )
 from services.gmail_messages_svc import (
     GmailThreadModifyInput,
@@ -510,6 +516,17 @@ class TestGmailSend(TestTemplate):
             finally:
                 _stop(patches)
         # The triage view must stop showing a draft that has gone out.
+        clear.assert_called_once_with("alice", "d-1")
+
+    def test_recorded_send_retry_clears_the_ledger_draft(self):
+        recorded = GmailSendResult(
+            message_id="m", thread_id="t", sent_at=datetime.now(UTC)
+        )
+        with (
+            patch("services.gmail_drafts_svc.find_sent", return_value=recorded),
+            patch("services.gmail_drafts_svc.clear_draft_best_effort") as clear,
+        ):
+            assert sent_or_reraise("alice", "d-1", DraftGoneError("d-1")) is recorded
         clear.assert_called_once_with("alice", "d-1")
 
 

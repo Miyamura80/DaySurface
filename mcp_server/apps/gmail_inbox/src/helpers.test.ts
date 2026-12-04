@@ -85,4 +85,10 @@ describe("curationToThreads", () => {
     expect(t.from).toBeUndefined();
     expect(t.subject).toBe("Olga offered 9 Dec");
   });
+
+  it("keeps a non-reply suggestion once replied", () => {
+    const [t] = curationToThreads([{ ...rec, suggested_action: "archive", ledger_status: "replied" }]);
+    expect(t.labels?.map((l) => l.name)).toEqual(["Replied"]);
+    expect(t.from).toBe("Suggested: archive");
+  });
 });

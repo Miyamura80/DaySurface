@@ -128,12 +128,14 @@ def ledger_status_for(
         return LedgerStatus.curated
     if row.watermark is None:
         return LedgerStatus.stale
-    # The user answered after the verdict and nobody has written since: the
-    # thread is handled, whatever arrived between the verdict and the reply.
+    # The user answered after the verdict was banked and nobody has written
+    # since: the thread is handled, whatever arrived between verdict and reply.
+    # An equal timestamp can't prove the reply came last, so it doesn't count.
+    decided = max(filter(None, (row.watermark, row.decided_at)))
     if (
         newest_outgoing is not None
-        and newest_outgoing > row.watermark
-        and (newest_incoming is None or newest_outgoing >= newest_incoming)
+        and newest_outgoing > decided
+        and (newest_incoming is None or newest_outgoing > newest_incoming)
     ):
         return LedgerStatus.replied
     if newest_incoming is None:
