@@ -44,7 +44,17 @@ bash run_all.sh              # run every scenario, print a summary
 bash down.sh                 # stop test services  (down.sh --reset also drops the e2e DB + key)
 ```
 
-`make test_apps_e2e` runs `up.sh && run_all.sh`. Each `run_test.sh` writes a
+`make test_apps_e2e` runs `up.sh && run_all.sh`.
+
+**Video preview:** set `RECORD_VIDEO_DIR=<dir>` on `run_test.sh` to record the Xvfb
+display to `<dir>/<scenario>.mp4` (ffmpeg `x11grab`, niced, ultrafast; override the
+binary with `FFMPEG=`). Each captured state lingers 1.5s so a human can follow it,
+and the drive first waits (up to 15s) until every iframe from the app up to
+the window has a bounding box at least 150px tall, so the video does not open
+on a blank strip.
+Playwright's own `recordVideo` is not used: on Electron it stalls the first
+window's load. Scenarios with an `interact` block also write
+`shot_<scenario>_before.png` (pre-click) next to the post-click shot. Each `run_test.sh` writes a
 screenshot of the real Goose GUI (with the Settings app rendered) to
 `$E2E_HOME/shot_<scenario>.png`.
 
@@ -99,7 +109,13 @@ Heavy tier - **not** in `make ci` (which stays Node/Rust/Electron-free):
   the environment's **Network access → Custom**, add both `github.com` and
   `release-assets.githubusercontent.com` (keep the default package-manager list
   checked). `setup.sh` preflights this and fails loudly if it's missing.
-- Sandbox provides: `cargo`, `pnpm`/`node`, `bun`, `uv`, `xvfb-run`. `setup.sh`
+- Sandbox provides: `cargo`, `pnpm`/`node`, `bun`, `uv`, `xvfb-run`. Goose's ui
+  workspace pins `engines` (currently Node 24, pnpm >= 10.30); when the system
+  toolchain is older, `setup.sh` installs a checksum-verified Node from
+  `nodejs.org` plus a matching pnpm into `$E2E_HOME/node`, and `lib.sh` puts it
+  first on `PATH`. That download needs `nodejs.org` on the allowlist (only
+  when the system Node is too old; the fetch fails loudly, with timeouts, if
+  the host is blocked). `setup.sh`
   needs no egress-blocked paths - it uses `git clone` + the official release assets.
 
 ## How a scenario works
@@ -143,7 +159,7 @@ The `gmail_inbox` app normally needs a linked Google account:
 (`ConnectRequiredError`) with no token row, so the tool errors **before**
 `send_app` and the iframe never mounts. To render them offline, `up.sh` starts
 the server with `GMAIL_FAKE_BACKEND=1`, which makes `_get_gmail_client` return a
-fixture-serving fake (`services/_gmail_fake_backend.py`) instead of hitting
+fixture-serving fake (`services/_gmail_fake/backend.py`) instead of hitting
 Google - no linked account, OAuth, or network. The fixtures are raw-Gmail-API
 shaped, so the *real* service parsing → Pydantic `GmailThread` runs end-to-end;
 only the network boundary is faked. The flag is **hard-refused under
@@ -318,6 +334,7 @@ Baked into the scripts; listed so you recognize them if something drifts:
 | `scenarios/settings_render.json` | scenario 1: LLM opens the Settings app; assert it renders |
 | `scenarios/settings_subscribe.json` | scenario 2: click "Add endpoint" → `settings.subscribe` → assert the re-render |
 | `scenarios/gmail_thread_render.json` | scenario 3: LLM opens a thread via `gmail_get_thread`; assert the gmail_inbox reader iframe renders (needs `GMAIL_FAKE_BACKEND`) |
+| `scenarios/gmail_quote_fold.json` | scenario 9: a reply in modern Gmail markup (`gmail_quote gmail_quote_container`) renders with its quoted history folded behind `•••`; clicking it reveals the earlier message and flips the toggle to "Hide quoted text" (client-side re-render, fixture thread `t-1002`) |
 | `scenarios/gmail_compose_send.json` | scenario 8: `gmail_reply_to_thread` opens the InlineComposer on the draft, then clicks Send in the iframe and asserts the terminal "Message sent" panel. Covers the composer's save/send loop against the fake backend's in-memory draft store |
 | `scenarios/gmail_remote_images.json` | scenario 4: remote-image pipeline - assert the blocked-by-default "Show images" banner renders, click it, and assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically offline and in CI) |
 | `scenarios/pdf_sign_render.json` | scenario 5: `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |

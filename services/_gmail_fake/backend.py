@@ -37,77 +37,7 @@ import itertools
 from types import SimpleNamespace
 from typing import Any
 
-_DEMO_EMAIL = "you@startup.com"
-
-
-def _b64url(s: str) -> str:
-    return base64.urlsafe_b64encode(s.encode("utf-8")).decode("ascii")
-
-
-_TERMSHEET_HTML = (
-    "<p>Hi,</p>"
-    "<p>Great call today. Attaching the final redlines - one open point on the "
-    "<b>liquidation preference</b> (we're proposing 1x non-participating).</p>"
-    "<p>If that works, we can sign this week.</p>"
-    "<p>Best,<br/>Dana</p>"
-    # Remote image: exercises the reader's blocked-by-default "Show images"
-    # banner. `.invalid` (RFC 2606) never resolves, so a "Show images" click
-    # fails the server-side proxy fetch identically offline and in open-egress
-    # CI - scenarios can deterministically assert the blocked/Retry states.
-    '<img src="https://img.invalid/northwind-logo.png" alt="Northwind Ventures">'
-)
-
-
-def _headers(d: dict[str, str]) -> list[dict[str, str]]:
-    return [{"name": k, "value": v} for k, v in d.items()]
-
-
-# Raw Gmail API ``threads().get(format="full")`` payloads, keyed by thread id.
-# Mirrors the frontend dev-preview fixtures (mcp_server/dev_preview/src/fixtures.ts)
-# so the reader renders the same content across preview and e2e.
-_THREADS: dict[str, dict[str, Any]] = {
-    "t-1001": {
-        "id": "t-1001",
-        "messages": [
-            {
-                "id": "m-1",
-                "threadId": "t-1001",
-                "snippet": "Great call today. Attaching the final redlines...",
-                # 2026-07-05T09:14:00Z. _parse_message_resource derives the
-                # message date from internalDate (not the Date header), so this
-                # must match the Date header + dev-preview fixture year.
-                "internalDate": "1783242840000",
-                "labelIds": ["INBOX", "UNREAD"],
-                "payload": {
-                    "mimeType": "multipart/mixed",
-                    "headers": _headers(
-                        {
-                            "From": "Dana Whitfield <dana@northwind.vc>",
-                            "To": _DEMO_EMAIL,
-                            "Subject": "Series A term sheet - final redlines",
-                            "Date": "Sat, 05 Jul 2026 09:14:00 +0000",
-                        }
-                    ),
-                    "parts": [
-                        {
-                            "mimeType": "text/html",
-                            "body": {
-                                "data": _b64url(_TERMSHEET_HTML),
-                                "size": len(_TERMSHEET_HTML),
-                            },
-                        },
-                        {
-                            "mimeType": "application/pdf",
-                            "filename": "termsheet-v7.pdf",
-                            "body": {"attachmentId": "att-1", "size": 184320},
-                        },
-                    ],
-                },
-            }
-        ],
-    },
-}
-
+from services._gmail_fake.fixtures import _DEMO_EMAIL, _THREADS, _b64url, _headers
 
 # Module-level so drafts survive across the per-call client instances.
 _DRAFTS: dict[str, dict[str, Any]] = {}
@@ -266,7 +196,7 @@ class _Threads:
         if tid not in _THREADS:
             raise LookupError(
                 f"fake Gmail backend has no fixture thread {tid!r}; add it to "
-                "_THREADS in services/_gmail_fake_backend.py"
+                "_THREADS in services/_gmail_fake/fixtures.py"
             )
         return _Executable(_THREADS[tid])
 
@@ -400,7 +330,7 @@ class _Attachments:
         # path hits this - add fixture bytes for the id when a scenario needs them.
         raise NotImplementedError(
             f"fake Gmail backend does not serve attachment bytes (id={kwargs.get('id')!r}); "
-            "add a fixture in services/_gmail_fake_backend.py if an e2e path needs one"
+            "add a fixture in services/_gmail_fake/backend.py if an e2e path needs one"
         )
 
 
@@ -485,7 +415,7 @@ class _FakeGmailResource:
     def __getattr__(self, name: str) -> Any:
         raise NotImplementedError(
             f"fake Gmail backend does not implement '{name}'; add it to "
-            "services/_gmail_fake_backend.py if a new e2e path needs it"
+            "services/_gmail_fake/backend.py if a new e2e path needs it"
         )
 
 

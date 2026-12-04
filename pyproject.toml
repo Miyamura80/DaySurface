@@ -116,7 +116,7 @@ ignore = ["E501", "UP015", "B008"]
 [tool.ruff.lint.per-file-ignores]
 # getProfile mirrors googleapiclient's camelCase Gmail Resource method name, which
 # the Gmail services call verbatim, so the fake cannot rename it to snake_case.
-"services/_gmail_fake_backend.py" = ["N802"]
+"services/_gmail_fake/backend.py" = ["N802"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

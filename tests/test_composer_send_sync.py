@@ -31,7 +31,7 @@ from models.gmail import (
     GmailUpdateDraftInput,
 )
 from services import ClientRefusalError, InvalidArgument
-from services._gmail_fake_backend import _FakeGmailResource
+from services._gmail_fake import _FakeGmailResource
 from services.gmail_attachments_svc import gmail_add_attachment
 from services.gmail_draft_helpers import DraftGoneError
 from services.gmail_drafts_svc import (
