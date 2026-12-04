@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { bufferToolResults, errMsg } from "./helpers";
+import { bufferToolResults, curationToThreads, errMsg } from "./helpers";
 
 describe("bufferToolResults", () => {
   it("replays a result delivered before the handler is installed", () => {
@@ -67,5 +67,22 @@ describe("errMsg", () => {
     const long = "This draft is no longer in Gmail. ".repeat(6);
     expect(errMsg(new Error(long))).toBe(long);
     expect(errMsg("request timed out")).toBe("request timed out");
+  });
+});
+
+describe("curationToThreads", () => {
+  const rec = { thread_id: "t1", bucket: "needs_reply", summary: "Olga offered 9 Dec", suggested_action: "reply" };
+
+  it("shows the bucket and suggested action for a fresh verdict", () => {
+    const [t] = curationToThreads([{ ...rec, ledger_status: "curated" }]);
+    expect(t.labels?.map((l) => l.name)).toEqual(["Needs reply"]);
+    expect(t.from).toBe("Suggested: reply");
+  });
+
+  it("replaces Needs reply with Replied once the user has answered", () => {
+    const [t] = curationToThreads([{ ...rec, ledger_status: "replied" }]);
+    expect(t.labels?.map((l) => l.name)).toEqual(["Replied"]);
+    expect(t.from).toBeUndefined();
+    expect(t.subject).toBe("Olga offered 9 Dec");
   });
 });

@@ -39,7 +39,7 @@ from models.gmail import (
     GmailDraftSummary as _DraftSummary,
 )
 from services import service
-from services.curation_ledger import as_utc
+from services.curation_ledger import as_utc, clear_draft_best_effort
 from services.gmail_draft_helpers import (
     DraftGoneError,
     _fetch_draft_model,
@@ -298,6 +298,7 @@ def gmail_send(input: GmailSendInput) -> GmailSendResult:
     )
     if result.message_id:
         record_sent(input.user_id, input.draft_id, result)
+    clear_draft_best_effort(input.user_id, input.draft_id)
     return result
 
 
@@ -416,4 +417,5 @@ def gmail_discard_draft(input: GmailDiscardDraftInput) -> GmailDiscardDraftResul
         log.debug("Draft id={} was already gone", input.draft_id)
     else:
         log.debug("Discarded Gmail draft id={}", input.draft_id)
+    clear_draft_best_effort(input.user_id, input.draft_id)
     return GmailDiscardDraftResult(discarded=True)

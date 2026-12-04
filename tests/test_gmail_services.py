@@ -492,6 +492,26 @@ class TestGmailSend(TestTemplate):
         assert result.thread_id == "thr-7"
         assert before <= result.sent_at <= after
 
+    def test_send_clears_the_ledger_draft(self):
+        with _patch_db() as factory:
+            _seed_token(factory)
+            mock = _make_mock_service()
+            mock.users().drafts().send().execute.return_value = {
+                "id": "msg-123",
+                "threadId": "thr-7",
+            }
+            patches = _patch_client(mock)
+            _apply(patches)
+            try:
+                with patch(
+                    "services.gmail_drafts_svc.clear_draft_best_effort"
+                ) as clear:
+                    gmail_send(GmailSendInput(user_id="alice", draft_id="d-1"))
+            finally:
+                _stop(patches)
+        # The triage view must stop showing a draft that has gone out.
+        clear.assert_called_once_with("alice", "d-1")
+
 
 class TestGmailDiscardDraft(TestTemplate):
     def test_happy_path(self):

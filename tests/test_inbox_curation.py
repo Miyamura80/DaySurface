@@ -45,6 +45,7 @@ from models.gmail import GmailDisconnectInput
 from services import discover_services, get_registry, inbox_curation_svc
 from services.curation_ledger import (
     LedgerRowStatus,
+    clear_draft_best_effort,
     list_record_ids,
     list_records,
     load_status_map,
@@ -459,13 +460,51 @@ class TestGetCuration(CurationReadHarness, TestTemplate):
             assert res.records[0].ledger_status == LedgerStatus.curated
             assert self.fetched_ids == []
 
-    def test_own_reply_after_curation_is_not_stale(self):
+    def test_own_reply_after_curation_reads_replied(self):
         with _patch_db(), _patch_fernet():
             upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
             # The user replied after the verdict: handled, not new attention.
             res = self._run_get(
                 [_stub("t1", "999")],
                 threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]},
+            )
+            assert res.records[0].ledger_status == LedgerStatus.replied
+            # A replied verdict still counts as covered, not as work to redo.
+            assert res.coverage.curated == 1
+            assert res.coverage.stale == 0
+
+    def test_reply_after_new_incoming_reads_replied(self):
+        later_still = _LATER + timedelta(hours=1)
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            # Someone wrote after the verdict, then the user answered it.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(_LATER, "INBOX"), _msg_at(later_still, "SENT")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.replied
+
+    def test_incoming_after_own_reply_is_stale(self):
+        later_still = _LATER + timedelta(hours=1)
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(_LATER, "SENT"), _msg_at(later_still, "INBOX")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.stale
+
+    def test_reply_before_the_verdict_is_already_accounted_for(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            # The verdict was banked after this reply, so it still stands.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_EARLIER, "SENT")]},
             )
             assert res.records[0].ledger_status == LedgerStatus.curated
 
@@ -818,6 +857,26 @@ class TestActionsUpdateLedger(TestTemplate):
             side_effect=SQLAlchemyError("db down"),
         ):
             mark_state_best_effort("alice", "t1", CurationState.acted)  # no raise
+
+    def test_clear_draft_drops_only_that_draft(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1", draft_id="d1"), _judgment("t2", draft_id="d2")],
+            )
+            upsert_judgments("bob", [_judgment("t1", draft_id="d1")])
+            # d1 was sent or discarded: its chip must leave alice's triage view.
+            clear_draft_best_effort("alice", "d1")
+            drafts = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert drafts == {"t1": None, "t2": "d2"}
+            assert list_records("bob")[0].draft_id == "d1"
+
+    def test_clear_draft_swallows_db_error(self):
+        with patch(
+            "services.curation_ledger._session",
+            side_effect=SQLAlchemyError("db down"),
+        ):
+            clear_draft_best_effort("alice", "d1")  # no raise
 
 
 # ---------------------------------------------------------------------------

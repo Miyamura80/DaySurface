@@ -353,6 +353,24 @@ def mark_state_best_effort(
         )
 
 
+def clear_draft_best_effort(user_id: str, draft_id: str) -> None:
+    """Drop ``draft_id`` from any ledger row that points at it.
+
+    Called once the draft is sent or discarded, so the triage view stops
+    showing a draft that no longer exists. Best-effort, like
+    ``mark_state_best_effort``: the Gmail action already succeeded.
+    """
+    try:
+        with _session() as session:
+            session.query(ThreadCuration).filter(
+                ThreadCuration.user_id == user_id,
+                ThreadCuration.draft_id == draft_id,
+            ).update({ThreadCuration.draft_id: None}, synchronize_session=False)
+            session.commit()
+    except SQLAlchemyError as exc:
+        log.warning("Ledger draft clear failed for draft {}: {}", draft_id, exc)
+
+
 def purge_user(user_id: str) -> int:
     """Delete every ledger row for a user. Returns the number deleted."""
     with _session() as session:
