@@ -1,11 +1,10 @@
 {
-  "prompt": "Open my settings.",
+  "prompt": "open my daysurface settings",
   "plan": [
     {
       "match": "webhook_settings"
     }
   ],
-  "final": "Opened your settings.",
   "app_uri": "ui://daysurface/settings",
   "expect": {
     "tool_called": "webhook_settings",
