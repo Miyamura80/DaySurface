@@ -5,9 +5,10 @@
 #   down.sh --reset    # also delete the e2e SQLite DB + cached API key
 set -u
 source "$(dirname "$0")/lib.sh"
-for p in "$CHATGPT_DIR/" 'xvfb-run' 'Xvfb' 'daysurface-serve'; do
-  pkill -9 -f "$p" 2>/dev/null || true
-done
+# Only what this harness started (see harness_pids): a developer's own ChatGPT app,
+# Xvfb or dev server on the same machine is left alone.
+pids="$(harness_pids)"
+[ -n "$pids" ] && kill -9 $pids 2>/dev/null
 log "stopped test services (server/ChatGPT app/xvfb)"
 # Only set when CODEX_HOME was overridden to a home that already held a config
 # (configure_chatgpt.sh backs it up once); the default isolated home never has one.

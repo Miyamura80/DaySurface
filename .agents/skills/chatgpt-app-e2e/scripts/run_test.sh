@@ -33,7 +33,7 @@ fi
 rm -f "$E2E_HOME/pw_result_${nm}.json"
 
 echo "---- drive the ChatGPT app (Playwright over CDP) ----"
-xvfb-run -a --server-args="-screen 0 1500x1000x24" \
+env E2E_TAG="$E2E_TAG" xvfb-run -a --server-args="-screen 0 1500x1000x24" \
   timeout 300 node "$SCRIPT_DIR/pw_scenario.mjs" "$scfile" "$shot" 2>&1 | sed 's/^/  /'
 drive_rc=${PIPESTATUS[0]}  # node's status, NOT sed's (a failed drive must fail the test)
 
