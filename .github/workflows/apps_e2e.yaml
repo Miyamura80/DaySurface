@@ -39,10 +39,12 @@ jobs:
         # The app's own runtime libraries come in as its .deb's Depends (setup.sh).
         # Playwright only attaches over CDP, so no browser download is needed;
         # lib.sh finds the global install via `npm root -g`.
+        # Pinned: an unpinned Playwright release can break this weekly run with
+        # no change on our side. Bump deliberately, after a passing local run.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb
-          npm install -g playwright
+          npm install -g playwright@1.63.0
 
       - name: Install uv
         run: |
