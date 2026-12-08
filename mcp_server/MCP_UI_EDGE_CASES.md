@@ -91,7 +91,7 @@ Spec of edge cases for the MCP UI layer (enhancers, elicitation, MCP Apps, rich 
 | ID | Scenario | Expected behavior |
 |---|---|---|
 | TT1 | Unit-testing an enhancer | Use `MockContext` helper. Stub `session.check_client_capability`, `session.can_send_request` and `session.elicit`. Don't try to mock `RequestContext` - too deep. |
-| TT2 | E2E-testing an app in a real host | Covered by the `goose-gui-e2e` tier (issue #37, now built): the real Goose desktop app (Electron) mounts the `ui://` resource and Playwright asserts the rendered iframe DOM plus the tool round-trip log. Heavy - not in `make ci`; run via `make test_apps_e2e`, or `RUN_APPS_E2E=1` for the guarded pytest entry. See `.agents/skills/goose-gui-e2e/SKILL.md`. Scenarios cover render plus click-to-round-trip for settings, gmail_inbox, and pdf_signer; the composer's send path is **not** yet covered. |
+| TT2 | E2E-testing an app in a real host | Covered by the `chatgpt-app-e2e` tier (issue #37; formerly driven through Goose desktop): the real ChatGPT desktop app mounts the `ui://` resource and Playwright asserts the rendered iframe DOM plus the tool calls in the agent's session rollout. Heavy - not in `make ci`; run via `make test_apps_e2e`, or `RUN_APPS_E2E=1` for the guarded pytest entry. See `.agents/skills/chatgpt-app-e2e/SKILL.md`. Scenarios cover render plus click-to-round-trip for settings, gmail_inbox, and pdf_signer; the composer's send path is **not** yet covered. |
 | TT3 | Existing `tests/test_mcp_server.py` after `outputSchema` change | Registry-only assertions - no behavioral break. Add a check that enhanced tools are still listed. |
 
 ## Out of scope (intentionally)

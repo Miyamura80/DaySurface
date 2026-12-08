@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed a pdf_documents session for the pdf_signer e2e scenarios.
 
-Run via ``uv run python .agents/skills/goose-gui-e2e/scripts/seed_pdf_doc.py``
+Run via ``uv run python .agents/skills/chatgpt-app-e2e/scripts/seed_pdf_doc.py``
 from the repo root with ``BACKEND_DB_URI`` / ``E2E_USER_ID`` in the env (lib.sh
 sets them). Inserts (or resets) one open document session with a fixed doc_id
 so a scenario's static ``pdf_request_signature`` args can reference it - the

@@ -34,6 +34,8 @@ Base.metadata.create_all(engine)
 Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 with Session() as s:
-    raw_key, _row = create_api_key(s, user_id=user_id, name="goose-e2e", scopes=["*"])
+    raw_key, _row = create_api_key(
+        s, user_id=user_id, name="chatgpt-app-e2e", scopes=["*"]
+    )
 
 print(raw_key)

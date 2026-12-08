@@ -2,7 +2,7 @@
 
 Returns a stand-in for the ``googleapiclient`` Gmail v1 ``Resource`` that serves
 canned, raw-Gmail-API-shaped fixtures instead of talking to Google. This exists
-so the MCP-App e2e harness (``.agents/skills/goose-gui-e2e``) can render the
+so the MCP-App e2e harness (``.agents/skills/chatgpt-app-e2e``) can render the
 gmail_inbox app in a real host **without** a linked Google account, an OAuth
 consent, or any network egress.
 
