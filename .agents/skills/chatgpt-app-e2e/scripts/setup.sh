@@ -18,7 +18,8 @@ source "$(dirname "$0")/lib.sh"
 # real ChatGPT host changing under our apps, so a pinned build would hide exactly
 # the breakage it should report. To hold a known-good build while bisecting, keep
 # its install (reused below unless FORCE_REINSTALL=1) or point CHATGPT_DEB_URL at
-# an HTTPS mirror of that .deb, instead of pinning here.
+# an HTTPS mirror of that .deb, instead of pinning here. The preflight still checks
+# CHATGPT_DEB_URL first, so if the default URL is down, only the mirror works.
 : "${CHATGPT_DEB_URL:=https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb}"
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 
