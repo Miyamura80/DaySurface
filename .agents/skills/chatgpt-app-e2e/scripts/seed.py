@@ -20,7 +20,9 @@ from sqlalchemy.orm import sessionmaker
 
 import db.models
 from api_server.auth.api_key_auth import create_api_key
+from common.token_encryption import require_encryption
 from db.base import Base
+from db.models.webhooks import WebhookSubscription
 
 # Register every table on Base.metadata (import all submodules, not just re-exports).
 for _m in pkgutil.iter_modules(db.models.__path__):
@@ -28,14 +30,42 @@ for _m in pkgutil.iter_modules(db.models.__path__):
 
 uri = os.environ["BACKEND_DB_URI"]
 user_id = os.environ.get("E2E_USER_ID", "e2e-user")
+# A webhook the settings scenarios expect to see listed. The settings app's
+# static bundle already contains every label it can show ("Settings", "Gmail",
+# "Add endpoint"), so only seeded data proves the iframe rendered a real
+# webhook_settings result. (Today's ChatGPT app shows no iframe when the call
+# fails, but a host that renders the shell first would pass on labels alone.)
+SEEDED_WEBHOOK_URL = "https://seeded-hook.e2e.example/settings"
 
 engine = create_engine(uri)
 Base.metadata.create_all(engine)
 Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
-with Session() as s:
-    raw_key, _row = create_api_key(
-        s, user_id=user_id, name="chatgpt-app-e2e", scopes=["*"]
-    )
+# E2E_SEED_FIXTURES_ONLY=1 (up.sh, once a key is cached): refresh the fixture rows
+# in an existing DB without minting another API key.
+fixtures_only = os.environ.get("E2E_SEED_FIXTURES_ONLY") == "1"
 
-print(raw_key)
+with Session() as s:
+    raw_key = None
+    if not fixtures_only:
+        raw_key, _row = create_api_key(
+            s, user_id=user_id, name="chatgpt-app-e2e", scopes=["*"]
+        )
+    # merge on a fixed id: idempotent across re-seeds of the same DB. The secret is
+    # encrypted for real, as webhook_subscribe stores it, so a delivery attempt
+    # (were one ever fanned out to this row) fails on the network, not on decrypt.
+    enc = require_encryption()
+    s.merge(
+        WebhookSubscription(
+            id="e2e-seeded-webhook",
+            user_id=user_id,
+            url=SEEDED_WEBHOOK_URL,
+            secret_enc=enc.encrypt("e2e-seeded-secret"),
+            key_id=enc.key_id,
+            active=True,
+        )
+    )
+    s.commit()
+
+if raw_key:
+    print(raw_key)

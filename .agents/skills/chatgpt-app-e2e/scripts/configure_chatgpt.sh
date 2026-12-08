@@ -10,10 +10,10 @@
 # silently swaps in its default for an unknown `model`. The catalog is the app's
 # own GPT-6-Luna entry from the codex binary, renamed to the OpenRouter alias,
 # minus the OpenAI-only transport bits (websockets, priority tier).
-set -u
+set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 : "${OPENROUTER_MODEL:=~openai/gpt-luna-latest}"
-API_KEY="${API_KEY:-$(cat "$API_KEY_FILE" 2>/dev/null)}"
+API_KEY="${API_KEY:-$(cat "$API_KEY_FILE" 2>/dev/null || true)}"
 [ -n "$API_KEY" ] || { echo "FATAL: no API key (run up.sh first to seed one)"; exit 1; }
 [ -n "${OPENROUTER_API_KEY:-}" ] || { echo "FATAL: OPENROUTER_API_KEY is not set"; exit 2; }
 [ -x "$CODEX_BIN" ] || { echo "FATAL: $CODEX_BIN missing - run setup.sh"; exit 2; }
@@ -42,10 +42,14 @@ PY
 cfg="$CODEX_HOME/config.toml"
 marker="# written by chatgpt-app-e2e configure_chatgpt.sh"
 if [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker" && [ ! -e "$cfg.pre-e2e" ]; then
-  cp -p "$cfg" "$cfg.pre-e2e" && echo "backed up existing $cfg -> $cfg.pre-e2e"
+  cp -p "$cfg" "$cfg.pre-e2e" || { echo "FATAL: could not back up $cfg - not overwriting it"; exit 1; }
+  echo "backed up existing $cfg -> $cfg.pre-e2e"
 fi
 
 # The API key goes in a header the /mcp mount checks (X-API-KEY), not in the URL.
+# umask first: the file holds the key, so it must never exist world-readable,
+# not even between the write and the chmod below.
+umask 077
 cat > "$cfg" <<TOML
 $marker
 model_provider = "openrouter"
