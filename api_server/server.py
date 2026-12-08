@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp
 
-import api_server.oauth as oauth_server
+from api_server.auth.authorization_server import authorization_server
 from api_server.middleware.error_handler import (
     ErrorHandlerMiddleware,
     RequestIdMiddleware,
@@ -28,7 +28,6 @@ from api_server.middleware.error_handler import (
 from api_server.middleware.mcp_auth import MCPAuthMiddleware
 from api_server.middleware.rate_limit import RateLimitMiddleware
 from api_server.middleware.security_headers import SecurityHeadersMiddleware
-from api_server.oauth import flow as oauth_flow
 from api_server.oauth.cimd import lifespan as cimd_lifespan
 from api_server.routes import (
     agentic_payments,
@@ -245,11 +244,10 @@ app.include_router(ask.router)
 app.include_router(waitlist.router)
 
 # --- OAuth authorization server for MCP clients ----------------------------
-# Only with MCP_AUTH_MODE=self (api_server/oauth/). Registered before the MCP
-# mount below, which sits at "/" and would otherwise answer /authorize and /token.
-if oauth_server.is_self_mode():
-    app.include_router(oauth_flow.router)
-    app.router.routes.extend(oauth_server.create_sdk_routes())
+# Only with MCP_AUTH_MODE=self (api_server/oauth/); a no-op for AuthKit.
+# Registered before the MCP mount below, which sits at "/" and would otherwise
+# answer /authorize and /token.
+authorization_server().mount(app)
 
 # --- MCP server (streamable HTTP) -----------------------------------------
 # Mounts MCPServer at /mcp so CLI/API/MCP share one process, port, and middleware.
