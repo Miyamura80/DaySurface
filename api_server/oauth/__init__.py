@@ -1,7 +1,8 @@
 """DaySurface's own OAuth 2.1 authorization server for MCP clients.
 
-Enabled by ``MCP_AUTH_MODE=self``. In the default ``authkit`` mode nothing here
-is mounted, and MCP clients keep getting tokens directly from WorkOS AuthKit.
+Enabled by ``MCP_AUTH_MODE=self`` (see ``api_server.auth.authorization_server``).
+In the default ``authkit`` mode nothing here is mounted, and MCP clients keep
+getting tokens directly from WorkOS AuthKit.
 
     provider.py   token storage, rotation and revocation (MCP SDK provider)
     flow.py       consent page and WorkOS sign-in (browser leg)
@@ -29,10 +30,6 @@ _AUTHORIZE_PATH = "/authorize"
 _REVOKE_PATH = "/revoke"
 # Public clients only (see cimd.parse_document): no client authentication.
 _CLIENT_AUTH_METHODS = ["none"]
-
-
-def is_self_mode() -> bool:
-    return global_config.MCP_AUTH_MODE == "self"
 
 
 def _options() -> tuple[ClientRegistrationOptions, RevocationOptions]:

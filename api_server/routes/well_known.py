@@ -66,9 +66,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-import api_server.oauth as oauth_server
 from api_server.auth.authkit_auth import authkit_domain, mcp_resource_url
-from api_server.oauth.flow import issuer_url as oauth_issuer_url
+from api_server.auth.authorization_server import authorization_server
 from common import global_config
 from common.config_models import BrandingConfig, IconConfig
 from models.a2a import (
@@ -349,17 +348,13 @@ def web_bot_auth_directory() -> JSONResponse:
 
 
 def _metadata() -> dict:
-    if oauth_server.is_self_mode():
-        # DaySurface issues MCP tokens itself (api_server/oauth/).
-        authorization_server = oauth_issuer_url()
-    else:
-        domain = authkit_domain()
-        if not domain:
-            raise HTTPException(status_code=404, detail="OAuth is not configured")
-        authorization_server = domain
+    # AuthKit's domain, or this origin when DaySurface issues tokens itself.
+    issuer = authorization_server().authorization_server_url()
+    if not issuer:
+        raise HTTPException(status_code=404, detail="OAuth is not configured")
     return {
         "resource": mcp_resource_url(),
-        "authorization_servers": [authorization_server],
+        "authorization_servers": [issuer],
         "bearer_methods_supported": ["header"],
     }
 
@@ -374,18 +369,16 @@ def protected_resource_metadata_root() -> dict:
     return _metadata()
 
 
-def _authorization_server_metadata() -> dict:
+def fetch_authkit_metadata() -> dict:
     """Return AuthKit's RFC 8414 metadata document, cached per issuer.
 
     404 when OAuth is unconfigured (mirrors the PRM routes); 502 when the
     upstream authorization server cannot be reached, so callers see a clear
     "try again" signal rather than a cached or partial document.
 
-    In ``MCP_AUTH_MODE=self`` DaySurface is the authorization server, so its own
-    metadata is served instead.
+    Only the authkit strategy calls this; in ``MCP_AUTH_MODE=self`` DaySurface
+    is the authorization server and serves its own metadata.
     """
-    if oauth_server.is_self_mode():
-        return oauth_server.authorization_server_metadata()
     domain = authkit_domain()
     if not domain:
         raise HTTPException(status_code=404, detail="OAuth is not configured")
@@ -416,7 +409,7 @@ def _authorization_server_metadata() -> dict:
 def authorization_server_metadata_for_mcp() -> JSONResponse:
     # Public discovery: registry/scanner crawlers read this cross-origin.
     return JSONResponse(
-        _authorization_server_metadata(),
+        authorization_server().authorization_server_metadata(),
         headers={"Access-Control-Allow-Origin": "*"},
     )
 
@@ -424,6 +417,6 @@ def authorization_server_metadata_for_mcp() -> JSONResponse:
 @router.get("/.well-known/oauth-authorization-server")
 def authorization_server_metadata_root() -> JSONResponse:
     return JSONResponse(
-        _authorization_server_metadata(),
+        authorization_server().authorization_server_metadata(),
         headers={"Access-Control-Allow-Origin": "*"},
     )
