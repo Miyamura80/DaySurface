@@ -19,10 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api_server.auth.api_key_auth import validate_api_key
 from api_server.auth.authkit_auth import resource_metadata_url, verify_authkit_token
-from api_server.auth.authorization_server import (
-    BuiltinAuthorizationServer,
-    authorization_server,
-)
+from api_server.auth.authorization_server import authorization_server
 from api_server.auth.unified_auth import AuthenticatedUser
 from api_server.auth.workos_auth import verify_workos_token
 from common import global_config
@@ -95,7 +92,7 @@ def _authenticate(scope: Scope) -> AuthenticatedUser | None:
     auth_header = headers.get("authorization", "")
     scheme, _, credentials = auth_header.partition(" ")
     server = authorization_server()
-    if scheme.lower() == "bearer" and isinstance(server, BuiltinAuthorizationServer):
+    if scheme.lower() == "bearer" and server.issues_tokens:
         # DaySurface issued, stores and can revoke these tokens. The MCP spec
         # forbids accepting tokens from any other authorization server, so
         # AuthKit and WorkOS JWTs are not tried in this mode. The scheme is

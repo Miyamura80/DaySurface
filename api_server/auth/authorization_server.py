@@ -47,6 +47,14 @@ class McpAuthorizationServer(Protocol):
         """The RFC 8414 document served at this origin's well-known path."""
         ...
 
+    def authenticate_bearer(self, token: str) -> AuthenticatedUser | None:
+        """Resolve a bearer token this server issued; ``None`` if it is not one.
+
+        Only consulted when ``issues_tokens`` is true: otherwise /mcp verifies
+        bearer tokens as AuthKit or WorkOS JWTs instead.
+        """
+        ...
+
 
 class AuthKitAuthorizationServer:
     """WorkOS AuthKit issues MCP tokens; /mcp verifies them as JWTs."""
@@ -66,6 +74,10 @@ class AuthKitAuthorizationServer:
         )
 
         return fetch_authkit_metadata()
+
+    def authenticate_bearer(self, token: str) -> AuthenticatedUser | None:
+        # AuthKit issues the tokens, so this server stores none to look up.
+        return None
 
 
 class BuiltinAuthorizationServer:

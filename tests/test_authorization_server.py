@@ -63,6 +63,9 @@ class TestAuthKitStrategy(TestTemplate):
         with patch.object(global_config, "WORKOS_AUTHKIT_DOMAIN", None):
             assert AuthKitAuthorizationServer().authorization_server_url() is None
 
+    def test_resolves_no_bearer_token_itself(self):
+        assert AuthKitAuthorizationServer().authenticate_bearer("any") is None
+
 
 class TestBuiltinStrategy(TestTemplate):
     def test_mounts_the_oauth_endpoints(self):
@@ -70,6 +73,12 @@ class TestBuiltinStrategy(TestTemplate):
         with (
             patch.object(global_config, "WORKOS_CLIENT_ID", "client_test"),
             patch.object(global_config, "WORKOS_API_KEY", "sk_test"),
+            # Pin the outside-development settings too, so the test does not
+            # depend on the ambient DEV_ENV.
+            patch.object(global_config, "MCP_PUBLIC_URL", MCP_URL),
+            patch.object(
+                global_config, "SESSION_SECRET_KEY", "test-secret-" + "x" * 32
+            ),
         ):
             BuiltinAuthorizationServer().mount(app)
         client = TestClient(app)
