@@ -16,11 +16,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 
-from tests.test_template import TestTemplate
+from tests.test_template import TestTemplate, slow_test
 
 _REPO = Path(__file__).resolve().parents[1]
 _HARNESS = _REPO / ".agents/skills/chatgpt-app-e2e/scripts"
@@ -113,6 +118,9 @@ class TestSessionEvents(TestTemplate):
             ({"Ok": {"content": [], "structuredContent": {}}}, True),
             ({"Ok": {"content": [], "isError": True}}, False),
             ({"Err": "transport closed"}, False),
+            ({}, False),
+            ({"Ok": None}, False),
+            ({"Ok": {"isError": False}}, False),
             (None, False),
         ],
     )
@@ -169,3 +177,38 @@ class TestScenarioOracles(TestTemplate):
             f"{app}/dist/mcp-app.html, so an empty app shell passes the DOM check; "
             "expect at least one string only seeded data can produce"
         )
+
+
+class TestSeedFixtures(TestTemplate):
+    @slow_test  # three seed.py subprocesses, each importing the app (~20s)
+    def test_reseed_refreshes_fixtures_without_minting_keys(self, tmp_path):
+        """up.sh seeds a fresh DB once, then re-applies fixtures on every bring-up
+        (E2E_SEED_FIXTURES_ONLY=1). Repeating both must leave one API key and one
+        seeded webhook, which the settings scenarios expect to see."""
+        db = tmp_path / "e2e.db"
+        env = {
+            **os.environ,
+            "DEV_ENV": "dev",
+            "BACKEND_DB_URI": f"sqlite:///{db}",
+            "E2E_USER_ID": "e2e-user",
+            # a valid key of the test's own, so a developer's .env can't break it
+            "GOOGLE_TOKEN_ENC_KEY": Fernet.generate_key().decode(),
+        }
+        for fixtures_only in ("0", "1", "1"):
+            out = subprocess.run(
+                [sys.executable, str(_HARNESS / "seed.py")],
+                cwd=_REPO,
+                env={**env, "E2E_SEED_FIXTURES_ONLY": fixtures_only},
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            if fixtures_only == "1":
+                assert not out, "a fixtures-only seed must not print (mint) a key"
+        with sqlite3.connect(db) as conn:
+            keys = conn.execute("select count(*) from api_keys").fetchone()[0]
+            hooks = conn.execute(
+                "select user_id, url from webhook_subscriptions"
+            ).fetchall()
+        assert keys == 1
+        assert hooks == [("e2e-user", "https://seeded-hook.e2e.example/settings")]

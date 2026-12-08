@@ -42,15 +42,21 @@ PY
 cfg="$CODEX_HOME/config.toml"
 marker="# written by chatgpt-app-e2e configure_chatgpt.sh"
 if [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker" && [ ! -e "$cfg.pre-e2e" ]; then
-  cp -p "$cfg" "$cfg.pre-e2e" || { echo "FATAL: could not back up $cfg - not overwriting it"; exit 1; }
+  # copy then rename, so a failed copy never leaves a partial backup that a retry
+  # would skip and down.sh would restore
+  cp -p "$cfg" "$cfg.pre-e2e.tmp" && mv "$cfg.pre-e2e.tmp" "$cfg.pre-e2e" \
+    || { rm -f "$cfg.pre-e2e.tmp"; echo "FATAL: could not back up $cfg - not overwriting it"; exit 1; }
   echo "backed up existing $cfg -> $cfg.pre-e2e"
 fi
 
 # The API key goes in a header the /mcp mount checks (X-API-KEY), not in the URL.
-# umask first: the file holds the key, so it must never exist world-readable,
-# not even between the write and the chmod below.
+# The file holds the key, so it must never be readable by others, not even for a
+# moment: write a fresh 0600 file (umask 077 + mktemp) and rename it over the old
+# config. Writing into an existing config in place would keep that file's mode.
 umask 077
-cat > "$cfg" <<TOML
+tmp_cfg="$(mktemp "$cfg.XXXXXX")"
+trap 'rm -f "$tmp_cfg"' EXIT
+cat > "$tmp_cfg" <<TOML
 $marker
 model_provider = "openrouter"
 model = "$OPENROUTER_MODEL"
@@ -75,5 +81,6 @@ http_headers = { "X-API-KEY" = "$API_KEY" }
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 300
 TOML
-chmod 600 "$cfg"
+chmod 600 "$tmp_cfg"
+mv -f "$tmp_cfg" "$cfg"
 echo "configured: ChatGPT app -> OpenRouter $OPENROUTER_MODEL; MCP daysurface -> $MCP_URL"

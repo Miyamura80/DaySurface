@@ -67,10 +67,14 @@ def _end_ok(res: object) -> bool:
     or ``{"Err": ...}``. A tool error is an ``Ok`` whose CallToolResult has
     ``isError: true`` - the server answered, but the call failed - so it must be
     looked for inside ``Ok``, not only at the top level."""
-    if not isinstance(res, dict) or "Err" in res:
+    if not isinstance(res, dict):
         return False
-    inner = res.get("Ok", res)
-    return not (isinstance(inner, dict) and inner.get("isError"))
+    inner = res.get("Ok")
+    # Anything but a CallToolResult-shaped Ok (Err, {}, {"Ok": null}, a truncated
+    # record) is not evidence that the call succeeded.
+    if not isinstance(inner, dict) or not isinstance(inner.get("content"), list):
+        return False
+    return not inner.get("isError")
 
 
 _WALL_TIME = re.compile(r"^Wall time: [0-9.]+ seconds\nOutput:\n?")
