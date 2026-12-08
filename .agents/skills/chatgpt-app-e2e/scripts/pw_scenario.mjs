@@ -19,7 +19,7 @@
 // Writes $E2E_HOME/pw_result_<name>.json for the oracle (mcp_probe.py) and a
 // screenshot. Exits non-zero on any drive/render failure so run_test.sh aborts
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { startWebviewProxy } from "./cdp_webview_proxy.mjs";
@@ -203,19 +203,27 @@ const satisfied = (got, interact) =>
 
 // The app is single-instance: a leftover renderer or helper from the previous
 // scenario keeps the profile lock, so a new launch hands off to it and exits with
-// no CDP port. Kill every process from the install dir first, and again at the end.
-const appDir = BIN.replace(/[^/]+$/, "");
-const killApp = () => spawnSync("pkill", ["-9", "-f", appDir]);
+// no CDP port. Kill the previous drive's app first, and this one at the end; only
+// processes of this harness's app are matched (its own --user-data-dir in argv, or
+// the E2E_APP_PROFILE env it is launched with), never a developer's real app.
+const PROFILE = process.env.CHATGPT_PROFILE || path.join(E2E_HOME, "chatgpt-profile");
+const APP_ARG = `--user-data-dir=${PROFILE}`, APP_ENV = `E2E_APP_PROFILE=${PROFILE}`;
+const procHas = (pid, file, entry) => {
+  try { return readFileSync(`/proc/${pid}/${file}`, "utf8").split("\0").includes(entry); } catch { return false; }
+};
+const appPids = () => readdirSync("/proc").filter((p) => /^\d+$/.test(p) && +p !== process.pid
+  && (procHas(p, "cmdline", APP_ARG) || procHas(p, "environ", APP_ENV)));
+const killApp = () => { for (const p of appPids()) try { process.kill(+p, "SIGKILL"); } catch {} };
 killApp();
 for (let i = 0; i < 20; i++) {
-  if (spawnSync("pgrep", ["-f", appDir]).status !== 0) break;
+  if (appPids().length === 0) break;
   await sleep(500);
 }
 const app = spawn(BIN, [
   "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-  `--remote-debugging-port=${PORT}`, "--window-size=1400,900",
+  `--remote-debugging-port=${PORT}`, "--window-size=1400,900", APP_ARG,
 ], {
-  env: { ...process.env, CODEX_HOME, LIBGL_ALWAYS_SOFTWARE: "1" }, detached: true,
+  env: { ...process.env, CODEX_HOME, E2E_APP_PROFILE: PROFILE, LIBGL_ALWAYS_SOFTWARE: "1" }, detached: true,
   // The app's own log, for when a launch never opens its CDP port.
   stdio: ["ignore", ...Array(2).fill(openSync(`${shot || path.join(E2E_HOME, name)}.app.log`, "w"))],
 });

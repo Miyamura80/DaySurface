@@ -372,7 +372,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 | app won't start: missing shared libraries | extract mode skips the .deb's Depends → `setup.sh` checks `ldd`; use `CHATGPT_INSTALL=apt` |
 | needs a display | `xvfb-run` per test; `--no-sandbox --disable-gpu` |
 | model shell call panics "bubblewrap is unavailable" | Codex sandboxes its shell with `bwrap` → `setup.sh` installs `bubblewrap` |
-| every launch after the first: "no CDP endpoint" | single-instance app; a leftover helper holds the profile lock → driver `pkill`s the install dir before and after each drive |
+| every launch after the first: "no CDP endpoint" | single-instance app; a leftover helper holds the profile lock → driver kills its own app (the harness's `--user-data-dir`, `$CHATGPT_PROFILE`) before and after each drive |
 | `/mcp` 401 | the server entry must send the seeded `X-API-KEY` header (`configure_chatgpt.sh`) |
 | app iframe not found though the app log shows `widget_frame_committed` | the app is in a `<webview>`, invisible to Playwright → driver connects through `cdp_webview_proxy.mjs` |
 | app iframe not found | assert only on an **app-returning** tool; the Settings app renders offline |

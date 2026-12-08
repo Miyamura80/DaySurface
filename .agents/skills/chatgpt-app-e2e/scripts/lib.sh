@@ -35,6 +35,13 @@ fi
 : "${CHATGPT_BIN:=$CHATGPT_DIR/ChatGPT}"
 : "${CODEX_BIN:=$CHATGPT_DIR/resources/codex}"
 : "${CODEX_HOME:=$E2E_HOME/codex-home}"
+# The app's own profile (--user-data-dir), so a run never shares the single-instance
+# lock or state with a developer's real ChatGPT app, and teardown can find its helpers.
+: "${CHATGPT_PROFILE:=$E2E_HOME/chatgpt-profile}"
+# Every process the harness starts carries E2E_TAG in its environment (children
+# inherit it); teardown kills those and nothing else. Not exported: only what the
+# harness launches gets it, so this shell and its tools are never matched.
+: "${E2E_TAG:=chatgpt-e2e:$E2E_HOME}"
 : "${SCENARIO_DIR:=$SCRIPT_DIR/scenarios}"
 
 # e2e SQLite DB for the DaySurface server + the fixed user the API key belongs to
@@ -65,7 +72,7 @@ fi
 # can't see directly); setup.sh installs it into $E2E_HOME.
 : "${WS_MODULE:=$E2E_HOME/node_modules/ws/index.js}"
 
-export SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME \
+export SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME CHATGPT_PROFILE \
        SCENARIO_DIR E2E_DB BACKEND_DB_URI E2E_USER_ID API_KEY_FILE CDP_PORT \
        SRV_PORT SRV_URL MCP_URL PLAYWRIGHT WS_MODULE
 
@@ -77,4 +84,14 @@ wait_http(){ curl -sf --retry "${2:-40}" --retry-delay "${3:-1}" --retry-connref
 is_up_http(){ [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$1" 2>/dev/null)" != "000" ]; }
 # start_detached NAME "CMD_STRING" - long-lived service surviving the calling shell.
 # Put `exec` before the final binary in CMD (e.g. "cd X && exec foo"); never `exec` a `cd`.
-start_detached(){ setsid bash -c "$2" >"$E2E_HOME/${1}.log" 2>&1 & disown; log "started $1 (pid $!)"; }
+start_detached(){ setsid env E2E_TAG="$E2E_TAG" bash -c "$2" >"$E2E_HOME/${1}.log" 2>&1 & disown; log "started $1 (pid $!)"; }
+# harness_pids - PIDs of processes this harness started, and nothing else on the
+# machine: those whose environment holds E2E_TAG, plus the ChatGPT app's helpers,
+# which Chromium's zygotes start with a cleared environment but which all carry the
+# harness's own --user-data-dir. Matched as exact NUL-separated /proc entries, with
+# the needle read from a file so grep's own argv never matches itself.
+harness_pids(){
+  { grep -lzxFf <(printf '%s\n' "E2E_TAG=$E2E_TAG") /proc/[0-9]*/environ
+    grep -lzxFf <(printf '%s\n' "--user-data-dir=$CHATGPT_PROFILE") /proc/[0-9]*/cmdline
+  } 2>/dev/null | cut -d/ -f3 | sort -un
+}
