@@ -41,6 +41,7 @@ from models.gmail import (
     GmailListInboxInput,
     GmailRemoveAttachmentInput,
     GmailSendInput,
+    GmailSendResult,
     GmailThread,
     GmailUpdateDraftInput,
 )
@@ -50,7 +51,11 @@ from services.gmail_attachments_svc import (
     gmail_remove_attachment,
 )
 from services.gmail_curate_svc import gmail_curate_inbox
-from services.gmail_draft_helpers import draft_thread_map, find_draft_id_for_thread
+from services.gmail_draft_helpers import (
+    DraftGoneError,
+    draft_thread_map,
+    find_draft_id_for_thread,
+)
 from services.gmail_drafts_svc import (
     gmail_compose,
     gmail_discard_draft,
@@ -58,10 +63,13 @@ from services.gmail_drafts_svc import (
     gmail_list_drafts,
     gmail_send,
     gmail_update_draft,
+    sent_or_reraise,
 )
 from services.gmail_messages_svc import (
     GmailThreadModifyInput,
     _mailbox_query,
+    _strip_quoted_html,
+    _strip_quoted_text,
     gmail_archive_thread,
     gmail_get_attachment,
     gmail_get_thread,
@@ -492,6 +500,37 @@ class TestGmailSend(TestTemplate):
         assert result.thread_id == "thr-7"
         assert before <= result.sent_at <= after
 
+    def test_send_clears_the_ledger_draft(self):
+        with _patch_db() as factory:
+            _seed_token(factory)
+            mock = _make_mock_service()
+            mock.users().drafts().send().execute.return_value = {
+                "id": "msg-123",
+                "threadId": "thr-7",
+            }
+            patches = _patch_client(mock)
+            _apply(patches)
+            try:
+                with patch(
+                    "services.gmail_drafts_svc.clear_draft_best_effort"
+                ) as clear:
+                    gmail_send(GmailSendInput(user_id="alice", draft_id="d-1"))
+            finally:
+                _stop(patches)
+        # The triage view must stop showing a draft that has gone out.
+        clear.assert_called_once_with("alice", "d-1")
+
+    def test_recorded_send_retry_clears_the_ledger_draft(self):
+        recorded = GmailSendResult(
+            message_id="m", thread_id="t", sent_at=datetime.now(UTC)
+        )
+        with (
+            patch("services.gmail_drafts_svc.find_sent", return_value=recorded),
+            patch("services.gmail_drafts_svc.clear_draft_best_effort") as clear,
+        ):
+            assert sent_or_reraise("alice", "d-1", DraftGoneError("d-1")) is recorded
+        clear.assert_called_once_with("alice", "d-1")
+
 
 class TestGmailDiscardDraft(TestTemplate):
     def test_happy_path(self):
@@ -764,7 +803,7 @@ class TestGmailGetThread(TestTemplate):
         assert "cid:logo1" not in body_html
 
     def test_strip_quoted_replies_drops_history(self):
-        body = "My new reply\nOn Mon, someone <a@x.com> wrote:\n> old line\n> more"
+        body = "My new reply\nOn Mon, 1 Dec 2026 at 10:00, someone <a@x.com> wrote:\n> old line\n> more"
         thread_payload = {
             "id": "t-q",
             "messages": [
@@ -780,8 +819,38 @@ class TestGmailGetThread(TestTemplate):
         thread, _mock = self._run_get_thread(thread_payload, strip_quoted_replies=True)
         assert thread.messages[0].body_text == "My new reply"
 
+    def test_strip_matches_the_reader_on_modern_gmail_markup(self):
+        reply = '<div dir="ltr">Next Friday works for me. Kind regards, Eito</div><br>'
+        quote = (
+            '<div class="gmail_quote gmail_quote_container"><div class="gmail_attr">'
+            "On Sun, 29 Nov 2026 at 22:18, Olga wrote:</div><blockquote>Dear Eito"
+            "</blockquote></div>"
+        )
+        assert _strip_quoted_html(reply + quote) == reply
+        # A class that only contains the marker is not the quote container.
+        kept = reply + '<div class="foo-gmail_quote">kept</div>'
+        assert _strip_quoted_html(kept) == kept
+        # Look-alike attributes (data-class, data-id) are not the marker.
+        for attr in ('data-class="gmail_quote"', 'data-id="divRplyFwdMsg"'):
+            kept = reply + f"<div {attr}>kept</div>"
+            assert _strip_quoted_html(kept) == kept
+        # Yahoo's id container, and an attribution followed by &nbsp;.
+        yahoo = '<div id="yahoo_quoted_8459713458" class="ydp1yahoo_quoted">old</div>'
+        assert _strip_quoted_html(reply + yahoo) == reply
+        nbsp = "<br>On Sun, 29 Nov 2026 at 22:18, Olga wrote:&nbsp;<br>Dear Eito"
+        assert _strip_quoted_html(reply + nbsp) == reply
+        # Undated "On ... wrote:" prose stays.
+        prose = reply + "<p>On reflection, as Bob wrote: the plan holds.</p>"
+        assert _strip_quoted_html(prose) == prose
+        # Gmail wraps a long attribution; CRLF bodies too.
+        wrapped = (
+            "Thanks!\r\nOn Sun, 29 Nov 2026 at 22:18, Olga Kuznetsova "
+            "<olga@example.com>\r\nwrote:\r\n> Dear Eito,"
+        )
+        assert _strip_quoted_text(wrapped) == "Thanks!\r"
+
     def test_quoted_replies_kept_by_default(self):
-        body = "My new reply\nOn Mon, someone <a@x.com> wrote:\n> old line\n> more"
+        body = "My new reply\nOn Mon, 1 Dec 2026 at 10:00, someone <a@x.com> wrote:\n> old line\n> more"
         thread_payload = {
             "id": "t-q",
             "messages": [
@@ -1745,12 +1814,12 @@ class TestGmailReplyToThread(TestTemplate):
 
 
 # ---------------------------------------------------------------------------
-# MCP-transport regression: omit vs null must survive FastMCP default-filling
+# MCP-transport regression: omit vs null must survive MCPServer default-filling
 # ---------------------------------------------------------------------------
 
 
 def _mcp_kwargs(model_cls, provided: dict) -> dict:
-    """Reproduce how FastMCP hands arguments to a tool.
+    """Reproduce how MCPServer hands arguments to a tool.
 
     ``func_metadata.model_dump_one_level`` does ``getattr`` over *every*
     declared field, so an omitted parameter reaches the service filled with its

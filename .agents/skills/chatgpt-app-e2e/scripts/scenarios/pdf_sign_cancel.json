@@ -1,0 +1,37 @@
+{
+  "seed": "seed_pdf_doc.py",
+  "prompt": "in daysurface, request my signature on the NDA I already opened (doc_id e2e-nda-doc): page 1, x=140 y=545",
+  "plan": [
+    {
+      "match": "pdf_request_signature",
+      "args": {
+        "doc_id": "e2e-nda-doc",
+        "placement": {
+          "page": 1,
+          "x": 140.0,
+          "y": 545.0
+        }
+      }
+    }
+  ],
+  "app_uri": "ui://daysurface/pdf_signer",
+  "expect": {
+    "tool_called": "pdf_request_signature",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "nda.pdf",
+      "Awaiting your signature",
+      "Sign as (full legal name)"
+    ],
+    "interaction_rendered": true
+  },
+  "interact": {
+    "click": {
+      "text": "Cancel"
+    },
+    "expect_dom_contains": [
+      "Signing cancelled"
+    ]
+  }
+}

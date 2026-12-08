@@ -162,14 +162,15 @@ mcp_conformance: check_uv ## Run MCPJam apps + protocol conformance against the 
 	@uv run python scripts/mcp_conformance.py
 	@echo "$(GREEN)✅ MCP conformance passed.$(RESET)"
 
-GOOSE_E2E := .agents/skills/goose-gui-e2e/scripts
-test_apps_e2e: ## L4 MCP-App e2e: drive the real Goose desktop GUI as an MCP client (needs one-time setup; NOT in make ci)
-	@test -x "$$HOME/goose-e2e/goose_src/target/debug/goose" || { \
-		echo "$(YELLOW)⚠️  Goose not built yet. Run once: bash $(GOOSE_E2E)/setup.sh$(RESET)"; \
-		echo "$(YELLOW)   (needs registry.npmmirror.com on the network allowlist; ~6-8 min)$(RESET)"; exit 1; }
-	@echo "$(YELLOW)🪿 Running Goose-GUI MCP-App e2e (real Electron host)...$(RESET)"
-	@bash $(GOOSE_E2E)/up.sh
-	@bash $(GOOSE_E2E)/run_all.sh
+APPS_E2E := .agents/skills/chatgpt-app-e2e/scripts
+test_apps_e2e: ## L4 MCP-App e2e: drive the real ChatGPT desktop app as an MCP client (needs one-time setup + OPENROUTER_API_KEY; NOT in make ci)
+	@bash -c 'source $(APPS_E2E)/lib.sh && test -x "$$CHATGPT_BIN"' || { \
+		echo "$(YELLOW)⚠️  ChatGPT app not installed yet. Run once: bash $(APPS_E2E)/setup.sh$(RESET)"; \
+		echo "$(YELLOW)   (needs persistent.oaistatic.com + openrouter.ai reachable; ~500 MB)$(RESET)"; exit 1; }
+	@test -n "$$OPENROUTER_API_KEY" || { echo "$(RED)OPENROUTER_API_KEY is not set (the app's agent runs on OpenRouter)$(RESET)"; exit 1; }
+	@echo "$(YELLOW)🤖 Running ChatGPT-app MCP-App e2e (real desktop host)...$(RESET)"
+	@bash $(APPS_E2E)/up.sh
+	@bash $(APPS_E2E)/run_all.sh
 	@echo "$(GREEN)✅ MCP-App e2e passed.$(RESET)"
 
 gen_tool_surface: check_uv ## Snapshot the @service registry to the landing-page tool-surface JSON
@@ -330,6 +331,11 @@ lint_immutable_refs: ## Fail if a Dockerfile or GitHub Actions file uses a mutab
 	@python3 scripts/check_immutable_refs.py
 	@echo "$(GREEN)✅All non-exempt references are pinned$(RESET)"
 
+api_key_header_check: check_uv ## Fail if docs send the API key as Authorization: Bearer instead of X-API-KEY
+	@echo "$(YELLOW)🔍Checking API-key header examples...$(RESET)"
+	@uv run python scripts/check_api_key_header_examples.py
+	@echo "$(GREEN)✅API-key header check completed.$(RESET)"
+
 blind_except_check: check_uv ## Check every `# noqa: BLE001` has a justification comment
 	@echo "$(YELLOW)🔍Checking blind-except justifications...$(RESET)"
 	@uv run python scripts/check_blind_except_justification.py
@@ -345,7 +351,7 @@ docs_links_check: check_uv ## Check absolute links in docs content resolve to re
 	@uv run python scripts/check_docs_links.py
 	@echo "$(GREEN)✅Docs link check completed.$(RESET)"
 
-ci: ruff vulture import_lint ty docs_lint docs_test apps_check check_deps file_len_check blind_except_check tool_surface_docs_check docs_links_check lint_immutable_refs ## Run all CI checks (ruff, vulture, import_lint, ty, docs_lint, docs_test, apps_check, check_deps, file_len_check, blind_except_check, tool_surface_docs_check, docs_links_check, lint_immutable_refs)
+ci: ruff vulture import_lint ty docs_lint docs_test apps_check check_deps file_len_check blind_except_check api_key_header_check tool_surface_docs_check docs_links_check lint_immutable_refs ## Run all CI checks (ruff, vulture, import_lint, ty, docs_lint, docs_test, apps_check, check_deps, file_len_check, blind_except_check, api_key_header_check, tool_surface_docs_check, docs_links_check, lint_immutable_refs)
 	@echo "$(GREEN)✅CI checks completed.$(RESET)"
 
 .PHONY: sync-agent-config

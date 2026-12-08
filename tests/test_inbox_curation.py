@@ -45,6 +45,7 @@ from models.gmail import GmailDisconnectInput
 from services import discover_services, get_registry, inbox_curation_svc
 from services.curation_ledger import (
     LedgerRowStatus,
+    clear_draft_best_effort,
     list_record_ids,
     list_records,
     load_status_map,
@@ -459,13 +460,108 @@ class TestGetCuration(CurationReadHarness, TestTemplate):
             assert res.records[0].ledger_status == LedgerStatus.curated
             assert self.fetched_ids == []
 
-    def test_own_reply_after_curation_is_not_stale(self):
+    def test_own_reply_after_curation_reads_replied(self):
         with _patch_db(), _patch_fernet():
             upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
             # The user replied after the verdict: handled, not new attention.
             res = self._run_get(
                 [_stub("t1", "999")],
                 threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]},
+            )
+            assert res.records[0].ledger_status == LedgerStatus.replied
+            # A replied verdict still counts as covered, not as work to redo.
+            assert res.coverage.curated == 1
+            assert res.coverage.stale == 0
+
+    def test_replied_row_drops_its_sent_draft(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1", draft_id="d1"), _judgment("t2", draft_id="d2")],
+                history_ids={"t1": "100", "t2": "200"},
+            )
+            # t1 was answered (e.g. the draft sent from Gmail); t2 was not.
+            with patch(
+                "services.inbox_curation_svc.clear_draft_best_effort",
+                wraps=inbox_curation_svc.clear_draft_best_effort,
+            ) as clear:
+                res = self._run_get(
+                    [_stub("t1", "999"), _stub("t2", "200")],
+                    threads={
+                        "t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_LATER, "SENT")]
+                    },
+                )
+            # One batched ledger update for the whole read.
+            clear.assert_called_once_with("alice", "d1")
+            by_id = {r.thread_id: r for r in res.records}
+            assert by_id["t1"].ledger_status == LedgerStatus.replied
+            assert by_id["t1"].draft_id is None
+            assert by_id["t2"].draft_id == "d2"
+            # The ledger forgets it too, so the next read and inbox_search agree.
+            stored = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert stored == {"t1": None, "t2": "d2"}
+
+    def test_reply_after_new_incoming_reads_replied(self):
+        later_still = _LATER + timedelta(hours=1)
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            # Someone wrote after the verdict, then the user answered it.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(_LATER, "INBOX"), _msg_at(later_still, "SENT")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.replied
+
+    def test_incoming_after_own_reply_is_stale(self):
+        later_still = _LATER + timedelta(hours=1)
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(_LATER, "SENT"), _msg_at(later_still, "INBOX")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.stale
+
+    def test_reply_the_curator_already_saw_is_not_replied(self):
+        read_at = _EARLIER
+        replied_at = _EARLIER + timedelta(days=1)  # after seen_through, before the save
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1")],
+                history_ids={"t1": "100"},
+                seen_through={"t1": read_at},
+            )
+            # seen_through only covers incoming mail; the save time bounds what
+            # the curator could have seen, so this older reply is not news.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={
+                    "t1": [_msg_at(read_at, "INBOX"), _msg_at(replied_at, "SENT")]
+                },
+            )
+            assert res.records[0].ledger_status == LedgerStatus.curated
+
+    def test_reply_and_incoming_at_the_same_instant_is_stale(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={"t1": [_msg_at(_LATER, "SENT"), _msg_at(_LATER, "INBOX")]},
+            )
+            assert res.records[0].ledger_status == LedgerStatus.stale
+
+    def test_reply_before_the_verdict_is_already_accounted_for(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            # The verdict was banked after this reply, so it still stands.
+            res = self._run_get(
+                [_stub("t1", "999")],
+                threads={"t1": [_msg_at(_EARLIER, "INBOX"), _msg_at(_EARLIER, "SENT")]},
             )
             assert res.records[0].ledger_status == LedgerStatus.curated
 
@@ -732,6 +828,38 @@ class TestInboxSearch(TestTemplate):
             assert by_id["fresh"].importance_prior is None
             assert res.current_history_id == "1000"
 
+    def test_answered_thread_reads_replied(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1")], history_ids={"t1": "100"})
+            fetched = self._fetched({"t1": "999"})
+            fetched["t1"]["messages"].append(_msg_at(_LATER, "SENT"))
+            with (
+                patch("services.inbox_curation_svc._get_gmail_client"),
+                patch(
+                    "services.inbox_curation_svc._build_label_lookups",
+                    return_value=({}, {}),
+                ),
+                patch(
+                    "services.inbox_curation_svc._search_thread_ids",
+                    return_value=["t1"],
+                ),
+                patch(
+                    "services.inbox_curation_svc._batch_get_threads",
+                    return_value=fetched,
+                ),
+                patch(
+                    "services.inbox_curation_svc._find_mcp_done_label",
+                    return_value=None,
+                ),
+                patch(
+                    "services.inbox_curation_svc._mailbox_history_id",
+                    return_value="1000",
+                ),
+            ):
+                res = inbox_search(InboxSearchInput(user_id="alice"))
+            # The deep search agrees with inbox_get_curation: answered, not stale.
+            assert res.items[0].ledger_status == LedgerStatus.replied
+
 
 # ---------------------------------------------------------------------------
 # US-007: action services update the ledger
@@ -818,6 +946,42 @@ class TestActionsUpdateLedger(TestTemplate):
             side_effect=SQLAlchemyError("db down"),
         ):
             mark_state_best_effort("alice", "t1", CurationState.acted)  # no raise
+
+    def test_clear_draft_drops_only_that_draft(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment("t1", draft_id="d1"), _judgment("t2", draft_id="d2")],
+            )
+            upsert_judgments("bob", [_judgment("t1", draft_id="d1")])
+            # d1 was sent or discarded: its chip must leave alice's triage view.
+            clear_draft_best_effort("alice", "d1")
+            drafts = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert drafts == {"t1": None, "t2": "d2"}
+            assert list_records("bob")[0].draft_id == "d1"
+
+    def test_clear_draft_takes_many_in_one_update(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments(
+                "alice",
+                [_judgment(f"t{i}", draft_id=f"d{i}") for i in range(3)],
+            )
+            clear_draft_best_effort("alice", "d0", "d2")
+            drafts = {r.thread_id: r.draft_id for r in list_records("alice")}
+            assert drafts == {"t0": None, "t1": "d1", "t2": None}
+
+    def test_clear_draft_swallows_db_error(self):
+        for exc in (SQLAlchemyError("db down"), RuntimeError("no BACKEND_DB_URI")):
+            with patch("services.curation_ledger._session", side_effect=exc):
+                clear_draft_best_effort("alice", "d1")  # no raise
+
+    def test_clear_draft_keeps_the_dismissal_watermark(self):
+        with _patch_db(), _patch_fernet():
+            upsert_judgments("alice", [_judgment("t1", draft_id="d1")])
+            mark_state("alice", "t1", CurationState.dismissed)
+            before = load_status_map("alice", ["t1"])["t1"].watermark
+            clear_draft_best_effort("alice", "d1")
+            assert load_status_map("alice", ["t1"])["t1"].watermark == before
 
 
 # ---------------------------------------------------------------------------
