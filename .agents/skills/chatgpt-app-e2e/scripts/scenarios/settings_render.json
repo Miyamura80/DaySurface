@@ -12,7 +12,8 @@
     "app_rendered": true,
     "dom_contains": [
       "Settings",
-      "Gmail"
+      "Gmail",
+      "seeded-hook.e2e.example"
     ]
   }
 }

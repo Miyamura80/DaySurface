@@ -13,6 +13,12 @@ if [ ! -s "$API_KEY_FILE" ]; then
       uv run python "$SCRIPT_DIR/seed.py" ) | tail -1 > "$API_KEY_FILE" \
     || { log "FATAL seed"; rm -f "$API_KEY_FILE"; exit 1; }
   [ -s "$API_KEY_FILE" ] || { log "FATAL: seed produced no key"; exit 1; }
+else
+  # The DB outlives the key cache: re-apply the fixture rows (idempotent) so a
+  # stack seeded by an older harness still has every row the scenarios expect.
+  ( cd "$REPO" && DEV_ENV=dev BACKEND_DB_URI="$BACKEND_DB_URI" E2E_USER_ID="$E2E_USER_ID" \
+      E2E_SEED_FIXTURES_ONLY=1 uv run python "$SCRIPT_DIR/seed.py" ) >/dev/null \
+    || { log "FATAL seed fixtures"; exit 1; }
 fi
 API_KEY="$(cat "$API_KEY_FILE")"; export API_KEY
 log "API key: ${API_KEY:0:12}..."

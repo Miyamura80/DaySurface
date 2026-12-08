@@ -17,6 +17,7 @@ Usage:
 
 import json
 import os
+import re
 import sys
 
 E2E_HOME = os.environ.get("E2E_HOME", os.path.expanduser("~/chatgpt-e2e"))
@@ -51,12 +52,58 @@ def _session_events(path: str) -> list[dict]:
         if kind in ("mcp_tool_call_begin", "function_call", "custom_tool_call"):
             rows.append({"event": "call", "tool": tool})
         elif kind == "mcp_tool_call_end":
-            res = p.get("result")
-            ok = not (isinstance(res, dict) and ("Err" in res or res.get("isError")))
-            rows.append({"event": "result", "tool": tool, "ok": ok})
+            rows.append(
+                {"event": "result", "tool": tool, "ok": _end_ok(p.get("result"))}
+            )
         elif kind in ("function_call_output", "custom_tool_call_output"):
-            rows.append({"event": "result", "tool": tool, "ok": True})
+            rows.append(
+                {"event": "result", "tool": tool, "ok": _output_ok(p.get("output"))}
+            )
     return rows
+
+
+def _end_ok(res: object) -> bool:
+    """``mcp_tool_call_end.result`` is a Rust ``Result``: ``{"Ok": CallToolResult}``
+    or ``{"Err": ...}``. A tool error is an ``Ok`` whose CallToolResult has
+    ``isError: true`` - the server answered, but the call failed - so it must be
+    looked for inside ``Ok``, not only at the top level."""
+    if not isinstance(res, dict):
+        return False
+    inner = res.get("Ok")
+    # Anything but a CallToolResult-shaped Ok (Err, {}, {"Ok": null}, a truncated
+    # record) is not evidence that the call succeeded.
+    if not isinstance(inner, dict) or not isinstance(inner.get("content"), list):
+        return False
+    return not inner.get("isError")
+
+
+_WALL_TIME = re.compile(r"^Wall time: [0-9.]+ seconds\nOutput:\n?")
+
+
+def _output_ok(output: object) -> bool:
+    """Grade a ``function_call_output``, which carries no success flag.
+
+    A failed call comes back as plain text in the same slot as a good one
+    ("Error executing tool gmail_list_inbox", "MCP tool call requires approval,
+    but approval policy is never"), so "an output arrived" proves nothing.
+    Every tool under test returns a structured result (each ``@service`` has an
+    output model), which Codex renders as one JSON object after a
+    ``Wall time: ...\nOutput:`` header. Only that shape counts as a success.
+    """
+    if isinstance(output, list):
+        text = "\n".join(
+            part.get("text", "") for part in output if isinstance(part, dict)
+        )
+    elif isinstance(output, str):
+        text = output
+    else:
+        return False
+    body = _WALL_TIME.sub("", text, count=1).strip()
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and not parsed.get("isError")
 
 
 def _interaction_fails(exp: dict, pw: dict) -> list[str]:

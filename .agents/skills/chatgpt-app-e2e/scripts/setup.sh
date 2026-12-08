@@ -46,6 +46,9 @@ else
   fi
   log "installed ChatGPT $(dpkg-deb -f "$deb" Version) at $CHATGPT_DIR"
 fi
+# ldd on a missing file prints nothing to grep, which would read as "no missing
+# libraries": check the binary exists first.
+[ -f "$CHATGPT_BIN" ] && [ -x "$CHATGPT_BIN" ] || { log "FATAL ChatGPT binary missing at $CHATGPT_BIN - the package layout changed"; exit 1; }
 missing="$(ldd "$CHATGPT_BIN" 2>/dev/null | grep 'not found' || true)"
 [ -z "$missing" ] || { log "FATAL missing runtime libraries (use CHATGPT_INSTALL=apt):"; echo "$missing"; exit 1; }
 [ -x "$CODEX_BIN" ] || { log "FATAL bundled codex missing at $CODEX_BIN - the package layout changed"; exit 1; }

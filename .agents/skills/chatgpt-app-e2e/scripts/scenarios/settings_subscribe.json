@@ -12,7 +12,8 @@
     "app_rendered": true,
     "dom_contains": [
       "Settings",
-      "Add endpoint"
+      "Add endpoint",
+      "seeded-hook.e2e.example"
     ],
     "interaction_rendered": true
   },
