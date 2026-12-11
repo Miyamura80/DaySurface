@@ -158,7 +158,7 @@ class GmailGetDraftInput(BaseModel):
 class GmailDraftAttachment(BaseModel):
     """Metadata for an attachment already on a draft (read-only, no data blob).
 
-    ``attachment_id`` is the stable handle for the file: pass it back as an
+    ``attachment_id`` is the handle for the file: pass it back as an
     ``AttachmentReference`` to ``gmail_update_draft`` (or to
     ``gmail_remove_attachment``) to preserve / remove the file without
     re-uploading its bytes.

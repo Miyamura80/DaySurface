@@ -128,3 +128,25 @@ class TestFindDraftAttachment(TestTemplate):
             pytest.raises(HttpError),
         ):
             _find(current, "old")
+
+    def test_zero_byte_file_with_rotated_token(self):
+        current = [_meta("n1", "empty.txt", b"")]
+        with _downloads({"old": b"", "n1": b""}):
+            assert _find(current, "old") is current[0]
+
+    def test_same_name_and_bytes_but_other_mime_is_ambiguous(self):
+        a, b = _meta("n1", "a.pdf", b"SAME"), _meta("n2", "a.pdf", b"SAME")
+        a["mime_type"], b["mime_type"] = "application/pdf", "application/octet-stream"
+        store = {"old": b"SAME", "n1": b"SAME", "n2": b"SAME"}
+        with _downloads(store), pytest.raises(AmbiguousDraftAttachmentError):
+            _find([a, b], "old")
+
+    def test_candidate_bytes_are_downloaded_once(self):
+        current = [_meta("n1", "a.pdf", b"AAAA"), _meta("n2", "b.pdf", b"BBBB")]
+        store = {"o1": b"AAAA", "o2": b"BBBB", "n1": b"AAAA", "n2": b"BBBB"}
+        with _downloads(store) as dl:
+            assert _find(current, "o1") is current[0]
+            assert _find(current, "o2") is current[1]
+        fetched = [c.args[2] for c in dl.call_args_list]
+        # Each caller token once, each current file at most once across lookups.
+        assert sorted(fetched) == ["n1", "n2", "o1", "o2"]

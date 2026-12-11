@@ -142,7 +142,7 @@ class TestFakeRotatingDraftAttachment(TestTemplate):
 
     def _ids(self, draft_id: str) -> dict[str, str]:
         draft = gmail_get_draft(GmailGetDraftInput(draft_id=draft_id))
-        return {a.filename: a.attachment_id for a in draft.attachments}
+        return {a.filename or "": a.attachment_id or "" for a in draft.attachments}
 
     def test_ids_rotate_per_read(self, monkeypatch):
         draft_id = self._draft(monkeypatch)

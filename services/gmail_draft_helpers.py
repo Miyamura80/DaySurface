@@ -211,10 +211,7 @@ class AmbiguousDraftAttachmentError(ClientRefusalError):
 
 
 def _none_if_absent[T](call: Callable[[], T]) -> T | None:
-    """Run a Gmail call whose only caller input is an id; 400/404 -> None.
-
-    The single-input rule means a 400 can only be a bad id, never a hidden bug.
-    """
+    """Run a Gmail call whose only caller input is an id (so 400 = bad id) -> None."""
     # Deferred like gmail_messages_svc: load the SDK on a Gmail call only.
     from googleapiclient.errors import HttpError  # noqa: PLC0415
 
@@ -254,7 +251,7 @@ def find_draft_attachment(
     blob = _none_if_absent(
         lambda: _download_attachment_data(svc, message_id, attachment_id)
     )
-    if not blob:
+    if blob is None:  # "" is a valid zero-byte file
         raise DraftAttachmentNotFoundError(attachment_id, draft_id)
     wanted = _b64_bytes(blob)
     matches = []
@@ -262,16 +259,18 @@ def find_draft_attachment(
         size = meta.get("size")
         if size is not None and size != len(wanted):
             continue
-        data = meta.get("data") or _download_attachment_data(
-            svc, message_id, meta.get("attachment_id") or ""
-        )
-        if _b64_bytes(data) == wanted:
+        if not meta.get("data"):
+            # Cached on the entry: later lookups and the re-upload reuse it.
+            meta["data"] = _download_attachment_data(
+                svc, message_id, meta.get("attachment_id") or ""
+            )
+        if _b64_bytes(meta["data"]) == wanted:
             matches.append(meta)
     if not matches:
         raise DraftAttachmentNotFoundError(attachment_id, draft_id)
-    if len({m.get("filename") for m in matches}) > 1:
+    if len({(m.get("filename"), m.get("mime_type")) for m in matches}) > 1:
         raise AmbiguousDraftAttachmentError(attachment_id, draft_id)
-    # Identical name and bytes: the copies are interchangeable.
+    # Identical name, type and bytes: the copies are interchangeable.
     return matches[0]
 
 
