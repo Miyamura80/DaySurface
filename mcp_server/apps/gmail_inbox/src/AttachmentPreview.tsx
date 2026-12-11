@@ -69,7 +69,7 @@ function PdfPreview({ url }: { url: string }) {
         rendering = pg.render({ canvas: null, canvasContext: ctx, viewport });
         await rendering.promise;
       } catch {
-        if (!cancelled) setError("Failed to render PDF");
+        if (!cancelled) setError("Failed to render this page");
       }
     })();
 
@@ -79,24 +79,38 @@ function PdfPreview({ url }: { url: string }) {
     };
   }, [pdfDoc, page]);
 
-  if (error) return <div ref={loadPdf} style={{ padding: 32, textAlign: "center", color: "#d93025" }}>{error}</div>;
-  if (!pdfDoc) return <div ref={loadPdf} style={{ padding: 32, textAlign: "center", color: "#5f6368" }}>Loading PDF…</div>;
+  if (!pdfDoc) {
+    return (
+      <div ref={loadPdf} style={{ padding: 32, textAlign: "center", color: error ? "#d93025" : "#5f6368" }}>
+        {error ?? "Loading PDF…"}
+      </div>
+    );
+  }
+
+  const goToPage = (nextPage: number) => {
+    setError(null);
+    setPage(nextPage);
+  };
 
   return (
     <div ref={loadPdf} style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
       {numPages > 1 && (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, padding: "6px 0", borderBottom: "1px solid #e0e0e0", flexShrink: 0 }}>
-          <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1} style={pdfNavBtn} title="Previous page">
+          <button onClick={() => goToPage(page - 1)} disabled={page <= 1} style={pdfNavBtn} title="Previous page">
             <CaretLeft size={16} />
           </button>
           <span style={{ fontSize: 13, color: "#444" }}>{page} / {numPages}</span>
-          <button onClick={() => setPage((p) => Math.min(numPages, p + 1))} disabled={page >= numPages} style={pdfNavBtn} title="Next page">
+          <button onClick={() => goToPage(page + 1)} disabled={page >= numPages} style={pdfNavBtn} title="Next page">
             <CaretRight size={16} />
           </button>
         </div>
       )}
       <div style={{ flex: 1, overflow: "auto", display: "flex", justifyContent: "center", padding: 8 }}>
-        <canvas key={page} ref={drawPage} style={{ maxWidth: "100%" }} />
+        {error ? (
+          <p role="alert" style={{ color: "#d93025" }}>{error}</p>
+        ) : (
+          <canvas key={page} ref={drawPage} style={{ maxWidth: "100%" }} />
+        )}
       </div>
     </div>
   );
