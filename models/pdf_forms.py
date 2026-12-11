@@ -50,11 +50,11 @@ class GmailAttachmentSource(BaseModel):
 
     type: Literal["gmail_attachment"] = "gmail_attachment"
     message_id: str = Field(
-        description="Id of the message the attachment lives on (from gmail_get_thread); a thread id also works",
+        description="Id of the message the attachment lives on (from gmail_get_thread)",
         min_length=1,
     )
     attachment_id: str = Field(
-        description="attachment_id from a gmail_get_thread attachment entry (a per-fetch token; a stale one still resolves)",
+        description="attachment_id from a gmail_get_thread attachment entry",
         min_length=1,
     )
 

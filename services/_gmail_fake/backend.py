@@ -32,12 +32,20 @@ has no way to activate itself.
 from __future__ import annotations
 
 import base64
+import copy
 import email
+import functools
 import itertools
 from types import SimpleNamespace
 from typing import Any
 
-from services._gmail_fake.fixtures import _DEMO_EMAIL, _THREADS, _b64url, _headers
+from services._gmail_fake.fixtures import (
+    _DEMO_EMAIL,
+    _THREADS,
+    ROTATING_ATTACHMENT_ID,
+    _b64url,
+    _headers,
+)
 
 # Module-level so drafts survive across the per-call client instances.
 _DRAFTS: dict[str, dict[str, Any]] = {}
@@ -57,6 +65,56 @@ _ID_SEQ = itertools.count(1)
 
 def _next_id(prefix: str) -> str:
     return f"{prefix}-{next(_ID_SEQ)}"
+
+
+@functools.cache
+def _referral_pdf() -> bytes:
+    """A real one-page PDF for the rotating fixture attachment.
+
+    Built lazily (pypdf is heavy and only the pdf_open e2e path needs it),
+    keeping this module's import cheap.
+    """
+    import io  # noqa: PLC0415
+
+    from pypdf import PdfWriter  # noqa: PLC0415 - deferred: see docstring
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _with_rotated_ids(obj: Any) -> Any:
+    """Copy ``obj`` with the rotating attachment's id re-minted, like Gmail.
+
+    Real Gmail hands back a different ``attachmentId`` string for the same part
+    on every fetch while ``attachments.get`` keeps accepting older ones. Doing
+    the same here keeps an exact-string-match resolver from passing e2e.
+    """
+    rotated = copy.deepcopy(obj)
+    stack = [rotated]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            body = node.get("body")
+            if (
+                isinstance(body, dict)
+                and body.get("attachmentId") == ROTATING_ATTACHMENT_ID
+            ):
+                body["attachmentId"] = _next_id(ROTATING_ATTACHMENT_ID)
+                body["size"] = len(_referral_pdf())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return rotated
+
+
+def _http_404(what: str) -> Exception:
+    from googleapiclient.errors import HttpError  # noqa: PLC0415
+
+    body = f'{{"error": {{"code": 404, "message": "no {what}"}}}}'
+    return HttpError(SimpleNamespace(status=404, reason="Not Found"), body.encode())
 
 
 def _release_attachments(payload: dict[str, Any] | None) -> None:
@@ -198,7 +256,7 @@ class _Threads:
                 f"fake Gmail backend has no fixture thread {tid!r}; add it to "
                 "_THREADS in services/_gmail_fake/fixtures.py"
             )
-        return _Executable(_THREADS[tid])
+        return _Executable(_with_rotated_ids(_THREADS[tid]))
 
     def list(self, **kwargs: Any) -> _Executable:
         # gmail_curate_inbox lists thread stubs, then batch-fetches each full
@@ -316,7 +374,11 @@ class _Attachments:
         # update re-downloads existing files by id to carry them across the
         # whole-message replace, so these must round-trip or any draft with an
         # attachment becomes unsaveable.
-        stored = _ATTACHMENT_BYTES.get(kwargs.get("id") or "")
+        attachment_id = kwargs.get("id") or ""
+        stored = _ATTACHMENT_BYTES.get(attachment_id)
+        if stored is None and attachment_id.startswith(ROTATING_ATTACHMENT_ID):
+            # Any token minted for the rotating fixture stays valid, as in Gmail.
+            stored = _referral_pdf()
         if stored is not None:
             return _Executable(
                 {
@@ -337,6 +399,15 @@ class _Attachments:
 class _Messages:
     def attachments(self) -> _Attachments:
         return _Attachments()
+
+    def get(self, **kwargs: Any) -> _Executable:
+        message_id = kwargs.get("id")
+        for thread in _THREADS.values():
+            for message in thread["messages"]:
+                if message["id"] == message_id:
+                    return _Executable(_with_rotated_ids(message))
+        # Real Gmail answers an unknown message id with a 404.
+        raise _http_404(f"message {message_id}")
 
 
 class _Users:

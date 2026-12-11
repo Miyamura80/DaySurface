@@ -397,6 +397,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 | `scenarios/gmail_quote_fold.json` | a reply in modern Gmail markup (`gmail_quote gmail_quote_container`) renders with its quoted history folded behind `•••`; clicking it reveals the earlier message and flips the toggle to "Hide quoted text" (client-side re-render, fixture thread `t-1002`) |
 | `scenarios/gmail_compose_send.json` | `gmail_reply_to_thread` opens the InlineComposer on the draft, then clicks Send in the iframe and asserts the terminal "Message sent" panel |
 | `scenarios/gmail_remote_images.json` | remote-image pipeline - assert the blocked-by-default "Show images" banner, click it, assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically) |
+| `scenarios/pdf_open_gmail_attachment.json` | the model opens thread `t-1003`, calls `pdf_open` on the reply's PDF and requests a signature; assert the `pdf_signer` app renders `referral-agreement.pdf`. The fake re-mints that attachment's id on every fetch, as Gmail does, so a resolver that string-matches the id fails here |
 | `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
 | `scenarios/pdf_sign_ceremony.json` | type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
 | `scenarios/pdf_sign_cancel.json` | same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |

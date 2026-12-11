@@ -18,6 +18,8 @@ variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from models.gmail import (
@@ -25,11 +27,15 @@ from models.gmail import (
     GmailAddAttachmentInput,
     GmailGetAttachmentInput,
 )
-from models.pdf_forms import PdfDelivery, PdfExportedAttachment
+from models.pdf_forms import GmailAttachmentSource, PdfDelivery, PdfExportedAttachment
 from services import ModelFacingError
 from services.gmail_attachments_svc import gmail_add_attachment
 from services.gmail_messages_svc import gmail_get_attachment
-from services.gmail_svc import _get_gmail_client
+from services.gmail_svc import (
+    GmailAttachmentTooLargeError,
+    _get_gmail_client,
+    _parse_message_resource,
+)
 from services.pdf_ports import (
     ResolvedPdfSource,
     register_destination_handler,
@@ -38,7 +44,7 @@ from services.pdf_ports import (
 
 
 class GmailAttachmentNotFoundError(ModelFacingError):
-    """Raised when the attachment_id is not present on the given message."""
+    """Raised when no message in the locator's thread yields the attachment."""
 
     def __init__(self, *, message_id: str, attachment_id: str) -> None:
         super().__init__(
@@ -48,106 +54,151 @@ class GmailAttachmentNotFoundError(ModelFacingError):
         )
 
 
-def _attachment_parts(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every named MIME part of ``message`` whose bytes live behind an attachmentId."""
-    found: list[dict[str, Any]] = []
-    stack = [message.get("payload") or {}]
-    while stack:
-        part = stack.pop()
-        body = part.get("body") or {}
-        if part.get("filename") and body.get("attachmentId"):
-            found.append(part)
-        stack.extend(part.get("parts") or [])
-    return found
+# Used only when a rotated token's bytes match no single part by size: the
+# bytes are right (Gmail resolved the token), only the original name is unknown.
+_NEUTRAL_FILENAME = "attachment.pdf"
 
 
-def _gmail_get_or_none(request: Any) -> dict[str, Any] | None:
-    """Execute a Gmail GET; a 400/404 (bad or unknown id) answers None."""
+@dataclass(frozen=True)
+class _PdfPart:
+    """One PDF attachment part of one message in the thread."""
+
+    message_id: str
+    filename: str
+    attachment_id: str
+    size: int | None
+
+
+def _none_if_absent[T](call: Callable[[], T]) -> T | None:
+    """Run an id-carrying Gmail call; 400 (malformed id) / 404 (unknown id) -> None.
+
+    Only wrap calls whose sole caller-supplied input is an id, so a 400 can
+    only mean a bad id rather than a request bug this would hide.
+    """
     # Deferred like gmail_messages_svc: load the SDK on a Gmail call only.
     from googleapiclient.errors import HttpError  # noqa: PLC0415
 
     try:
-        return request.execute()
+        return call()
     except HttpError as exc:
         if exc.resp.status in (400, 404):
             return None
         raise
 
 
-def _candidate_messages(svc: Any, message_id: str) -> list[dict[str, Any]]:
-    """The named message first, then the rest of its thread.
+def _thread_messages(svc: Any, message_id: str) -> list[dict[str, Any]]:
+    """The locator's thread, the named message first.
 
     Callers routinely pass a thread id as ``message_id`` (it equals the id of
-    the thread's FIRST message), while the PDF sits on a later reply; walking
-    the thread makes that locator work too.
+    the thread's FIRST message) while the PDF sits on a later reply, so the
+    whole thread is searched. A minimal ``messages.get`` learns the thread id;
+    when the id is not a message id at all it is tried as a thread id.
     """
-    messages_api = svc.users().messages()
-    named = _gmail_get_or_none(messages_api.get(userId="me", id=message_id))
-    thread_id = (named or {}).get("threadId") or message_id
-    thread = _gmail_get_or_none(svc.users().threads().get(userId="me", id=thread_id))
-    candidates = [named] if named else []
-    for msg in (thread or {}).get("messages") or []:
-        if not named or msg.get("id") != named.get("id"):
-            candidates.append(msg)
-    return candidates
+    stub = _none_if_absent(
+        svc.users().messages().get(userId="me", id=message_id, format="minimal").execute
+    )
+    thread_id = (stub or {}).get("threadId") or message_id
+    thread = _none_if_absent(
+        svc.users().threads().get(userId="me", id=thread_id).execute
+    )
+    messages = (thread or {}).get("messages") or []
+    return sorted(messages, key=lambda m: m.get("id") != message_id)
 
 
-def _fetch_bytes(user_id: str, message_id: str, attachment_id: str) -> bytes | None:
-    """Download via the shared service (base64url + size ceiling); None on 400/404."""
-    from googleapiclient.errors import HttpError  # noqa: PLC0415
+def _pdf_parts(message: dict[str, Any]) -> list[_PdfPart]:
+    """The message's named PDF attachments, via the canonical MIME parser."""
+    parts = []
+    for att in _parse_message_resource(message)["attachments"]:
+        if not (att.get("filename") and att.get("attachment_id")):
+            continue
+        if att.get("mime_type") != "application/pdf":
+            continue
+        size = att.get("size")
+        parts.append(
+            _PdfPart(
+                message_id=message["id"],
+                filename=att["filename"],
+                attachment_id=att["attachment_id"],
+                # Gmail can hand numeric fields back as strings.
+                size=int(size) if size is not None else None,
+            )
+        )
+    return parts
 
-    try:
-        attachment = gmail_get_attachment(
+
+def _download(user_id: str, message_id: str, attachment_id: str) -> bytes | None:
+    """Attachment bytes via the shared service (base64url + size ceiling)."""
+    attachment = _none_if_absent(
+        lambda: gmail_get_attachment(
             GmailGetAttachmentInput(
                 user_id=user_id, message_id=message_id, attachment_id=attachment_id
             )
         )
-    except HttpError as exc:
-        if exc.resp.status in (400, 404):
-            return None
-        raise
-    return base64.b64decode(attachment.data_base64)
+    )
+    return base64.b64decode(attachment.data_base64) if attachment else None
 
 
-def _filename_by_size(parts: list[dict[str, Any]], size: int) -> str | None:
-    """Pick the part a rotated token pointed at: unique size match, else lone part."""
-    sized = [p for p in parts if (p.get("body") or {}).get("size") == size]
-    if len(sized) == 1:
-        return sized[0]["filename"]
-    if len(parts) == 1:
-        return parts[0]["filename"]
-    return None
+def _filename_by_size(parts: list[_PdfPart], size: int) -> str:
+    """The unique part whose recorded size equals the downloaded bytes'.
+
+    A size mismatch is evidence the bytes are a different part, so no part is
+    guessed: zero or several matches fall back to a neutral name.
+    """
+    matches = [p for p in parts if p.size == size]
+    return matches[0].filename if len(matches) == 1 else _NEUTRAL_FILENAME
 
 
-def _resolve_gmail_attachment(user_id: str, source: Any) -> ResolvedPdfSource:
+def _resolve_gmail_attachment(
+    user_id: str, source: GmailAttachmentSource
+) -> ResolvedPdfSource:
     """Fetch a Gmail attachment's bytes + filename for a pdf_open session.
 
-    Gmail's ``attachmentId`` is an opaque, per-fetch token, not a stable key: a
-    fresh ``messages.get`` can hand back a different string for the same part,
-    while ``attachments.get`` still accepts the earlier one. So an exact id
-    match is tried first, then the caller's token is downloaded as-is and
-    matched to its part by size.
+    Gmail's ``attachmentId`` is an opaque token, not a stable key: a later
+    fetch of the same message can return a different string for the same part,
+    so a token taken from an earlier gmail_get_thread may match nothing in a
+    fresh payload. An exact match is used when there is one; otherwise the
+    caller's token is downloaded as-is from each PDF-bearing message (named
+    message first, each at most once) and its filename recovered by size.
+
+    TODO: carry a stable locator (``partId`` or the filename) in
+    ``GmailAttachmentSource`` so the size match is no longer needed.
     """
     svc = _get_gmail_client(user_id)
-    candidates = _candidate_messages(svc, source.message_id)
-    for msg in candidates:
-        for part in _attachment_parts(msg):
-            if part["body"]["attachmentId"] == source.attachment_id:
-                data = _fetch_bytes(user_id, msg["id"], source.attachment_id)
-                if data is not None:
-                    return ResolvedPdfSource(filename=part["filename"], data=data)
-    for msg in candidates:
-        parts = _attachment_parts(msg)
-        if not parts:
-            continue
-        data = _fetch_bytes(user_id, msg["id"], source.attachment_id)
+    token = source.attachment_id
+    by_message = [
+        parts
+        for msg in _thread_messages(svc, source.message_id)
+        if (parts := _pdf_parts(msg))
+    ]
+    exact = next(
+        (p for parts in by_message for p in parts if p.attachment_id == token), None
+    )
+    if exact is not None:
+        data = _download(user_id, exact.message_id, token)
         if data is None:
+            # Gmail rejected a token it just listed: an anomaly, not a reason to
+            # guess at another message's file.
+            raise GmailAttachmentNotFoundError(
+                message_id=source.message_id, attachment_id=token
+            )
+        return ResolvedPdfSource(filename=exact.filename, data=data)
+    too_large: GmailAttachmentTooLargeError | None = None
+    for parts in by_message:
+        try:
+            data = _download(user_id, parts[0].message_id, token)
+        except GmailAttachmentTooLargeError as exc:
+            # Might be the target or an unrelated message; keep looking, and
+            # report the size refusal only if nothing else resolves.
+            too_large = exc
             continue
-        filename = _filename_by_size(parts, len(data))
-        if filename is not None:
-            return ResolvedPdfSource(filename=filename, data=data)
+        if data is not None:
+            return ResolvedPdfSource(
+                filename=_filename_by_size(parts, len(data)), data=data
+            )
+    if too_large is not None:
+        raise too_large
     raise GmailAttachmentNotFoundError(
-        message_id=source.message_id, attachment_id=source.attachment_id
+        message_id=source.message_id, attachment_id=token
     )
 
 
