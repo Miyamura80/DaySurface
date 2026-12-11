@@ -13,6 +13,7 @@ from models.gmail import (
 )
 from models.pdf_forms import GmailAttachmentSource, GmailDraftDestination
 from services import pdf_gmail_bridge as bridge
+from services._gmail_fake import backend
 from services.gmail_svc import GmailAttachmentTooLargeError
 from services.pdf_ports import deliver_to_destination, resolve_source
 from tests.test_template import TestTemplate
@@ -203,7 +204,10 @@ class TestGmailAttachmentResolver(TestTemplate):
         )
 
         def download(i):
-            raise _http_error(404)
+            # m2 would succeed, so falling through would return other.pdf.
+            if i.message_id == "m1":
+                raise _http_error(404)
+            return _att(i.message_id, i.attachment_id)
 
         with pytest.raises(bridge.GmailAttachmentNotFoundError):
             self._resolve(svc, "m1", "a1", download=download)
@@ -252,3 +256,63 @@ class TestGmailDraftDestination(TestTemplate):
         assert attachment.mime_type == "application/pdf"
         assert attachment.size == len(_PDF)
         assert attachment.attachment_id == "att-9"
+
+
+class TestGenericMimePdfs(TestTemplate):
+    """Senders often attach PDFs as octet-stream or with no MIME type."""
+
+    def _resolve(self, svc, attachment_id):
+        with (
+            patch.object(bridge, "_get_gmail_client", return_value=svc),
+            patch.object(
+                bridge,
+                "gmail_get_attachment",
+                side_effect=lambda i: _att(i.message_id, i.attachment_id),
+            ),
+        ):
+            return resolve_source(
+                "u1",
+                GmailAttachmentSource(message_id="m1", attachment_id=attachment_id),
+            )
+
+    def _part(self, attachment_id, filename, mime, size=len(_PDF)):
+        part = _pdf_part(attachment_id, filename, size)
+        if mime is None:
+            del part["mimeType"]
+        else:
+            part["mimeType"] = mime
+        return part
+
+    def test_exact_id_ignores_mime_type(self):
+        svc = _gmail(
+            _message("m1", self._part("a1", "deal", "application/octet-stream"))
+        )
+        assert self._resolve(svc, "a1").filename == "deal"
+
+    def test_fallback_accepts_pdf_filename_without_mime(self):
+        svc = _gmail(_message("m1", self._part("fresh", "deal.pdf", None)))
+        assert self._resolve(svc, "old").filename == "deal.pdf"
+
+    def test_fallback_skips_non_pdf_attachments(self):
+        # A same-size PNG must never lend its name to a rotated token's bytes.
+        svc = _gmail(
+            _message(
+                "m1",
+                self._part("img", "photo.png", "image/png"),
+                self._part("fresh", "deal.pdf", "application/x-pdf"),
+            )
+        )
+        assert self._resolve(svc, "old").filename == "deal.pdf"
+
+
+class TestFakeRotatingTokens(TestTemplate):
+    def test_fake_serves_only_minted_tokens(self):
+        users = backend.build_fake_gmail_client().users()
+        thread = users.threads().get(userId="me", id="t-1003").execute()
+        minted = thread["messages"][1]["payload"]["parts"][1]["body"]["attachmentId"]
+        attachments = users.messages().attachments()
+        assert attachments.get(userId="me", messageId="m-4", id=minted).execute()
+        with pytest.raises(NotImplementedError):
+            attachments.get(
+                userId="me", messageId="m-4", id="att-referral-invalid"
+            ).execute()

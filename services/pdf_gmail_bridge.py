@@ -59,14 +59,21 @@ class GmailAttachmentNotFoundError(ModelFacingError):
 _NEUTRAL_FILENAME = "attachment.pdf"
 
 
+# Senders routinely attach PDFs under a generic type or none at all; pdf_open
+# validates the bytes themselves, so these only gate the size-match fallback.
+_PDF_MIME_TYPES = frozenset({"application/pdf", "application/x-pdf"})
+_GENERIC_MIME_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+
+
 @dataclass(frozen=True)
-class _PdfPart:
-    """One PDF attachment part of one message in the thread."""
+class _Part:
+    """One named attachment part of one message in the thread."""
 
     message_id: str
     filename: str
     attachment_id: str
     size: int | None
+    maybe_pdf: bool
 
 
 def _none_if_absent[T](call: Callable[[], T]) -> T | None:
@@ -105,22 +112,25 @@ def _thread_messages(svc: Any, message_id: str) -> list[dict[str, Any]]:
     return sorted(messages, key=lambda m: m.get("id") != message_id)
 
 
-def _pdf_parts(message: dict[str, Any]) -> list[_PdfPart]:
-    """The message's named PDF attachments, via the canonical MIME parser."""
+def _named_parts(message: dict[str, Any]) -> list[_Part]:
+    """The message's named attachments, via the canonical MIME parser."""
     parts = []
     for att in _parse_message_resource(message)["attachments"]:
-        if not (att.get("filename") and att.get("attachment_id")):
+        filename = att.get("filename")
+        if not (filename and att.get("attachment_id")):
             continue
-        if att.get("mime_type") != "application/pdf":
-            continue
+        mime = (att.get("mime_type") or "").lower()
         size = att.get("size")
         parts.append(
-            _PdfPart(
+            _Part(
                 message_id=message["id"],
-                filename=att["filename"],
+                filename=filename,
                 attachment_id=att["attachment_id"],
                 # Gmail can hand numeric fields back as strings.
                 size=int(size) if size is not None else None,
+                maybe_pdf=mime in _PDF_MIME_TYPES
+                or filename.lower().endswith(".pdf")
+                or mime in _GENERIC_MIME_TYPES,
             )
         )
     return parts
@@ -138,7 +148,7 @@ def _download(user_id: str, message_id: str, attachment_id: str) -> bytes | None
     return base64.b64decode(attachment.data_base64) if attachment else None
 
 
-def _filename_by_size(parts: list[_PdfPart], size: int) -> str:
+def _filename_by_size(parts: list[_Part], size: int) -> str:
     """The unique part whose recorded size equals the downloaded bytes'.
 
     A size mismatch is evidence the bytes are a different part, so no part is
@@ -157,19 +167,18 @@ def _resolve_gmail_attachment(
     fetch of the same message can return a different string for the same part,
     so a token taken from an earlier gmail_get_thread may match nothing in a
     fresh payload. An exact match is used when there is one; otherwise the
-    caller's token is downloaded as-is from each PDF-bearing message (named
-    message first, each at most once) and its filename recovered by size.
+    caller's token is downloaded as-is from each message carrying a possible
+    PDF (named message first, each at most once) and its filename recovered
+    by size among that message's possible PDFs.
 
     TODO: carry a stable locator (``partId`` or the filename) in
     ``GmailAttachmentSource`` so the size match is no longer needed.
     """
     svc = _get_gmail_client(user_id)
     token = source.attachment_id
-    by_message = [
-        parts
-        for msg in _thread_messages(svc, source.message_id)
-        if (parts := _pdf_parts(msg))
-    ]
+    by_message = [_named_parts(msg) for msg in _thread_messages(svc, source.message_id)]
+    # An exact id match trusts the caller whatever the part's MIME type says;
+    # pdf_open rejects non-PDF bytes on its own.
     exact = next(
         (p for parts in by_message for p in parts if p.attachment_id == token), None
     )
@@ -183,7 +192,12 @@ def _resolve_gmail_attachment(
             )
         return ResolvedPdfSource(filename=exact.filename, data=data)
     too_large: GmailAttachmentTooLargeError | None = None
-    for parts in by_message:
+    candidates = [
+        pdf_parts
+        for parts in by_message
+        if (pdf_parts := [p for p in parts if p.maybe_pdf])
+    ]
+    for parts in candidates:
         try:
             data = _download(user_id, parts[0].message_id, token)
         except GmailAttachmentTooLargeError as exc:
