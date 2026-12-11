@@ -66,6 +66,7 @@ export function ThreadReader({
 
   const showPreview = (b64: string, mime: string, filename: string) => {
     previewSeqRef.current++;
+    setPreviewLoading(false);
     if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
     const url = base64ToBlobUrl(b64, mime);
     previewBlobRef.current = url;
