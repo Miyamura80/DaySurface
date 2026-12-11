@@ -182,9 +182,96 @@ def draft_thread_map(svc: Any) -> dict[str, str]:
     return mapping
 
 
-def _attachment_not_found(attachment_id: str, draft_id: str) -> ValueError:
-    """Uniform error for an attachment_id that is not on a draft."""
-    return ValueError(f"attachment_id {attachment_id!r} is not on draft {draft_id!r}")
+class DraftAttachmentNotFoundError(ClientRefusalError):
+    """An ``attachment_id`` that names no file on the draft.
+
+    A ``ClientRefusalError`` so the text reaches the model: a plain
+    ``ValueError`` is sanitized to a bare "Error executing tool" on MCP.
+    """
+
+    http_status = 404
+
+    def __init__(self, attachment_id: str, draft_id: str) -> None:
+        super().__init__(
+            f"attachment_id {attachment_id!r} is not on draft {draft_id!r}. Call "
+            f"gmail_get_draft for {draft_id!r} and pass an attachment_id from its "
+            "attachments list."
+        )
+
+
+class AmbiguousDraftAttachmentError(ClientRefusalError):
+    """A stale ``attachment_id`` whose bytes match several differently named files."""
+
+    def __init__(self, attachment_id: str, draft_id: str) -> None:
+        super().__init__(
+            f"attachment_id {attachment_id!r} matches more than one file on draft "
+            f"{draft_id!r}. Call gmail_get_draft for {draft_id!r} and pass an "
+            "attachment_id from its attachments list in the very next call."
+        )
+
+
+def _none_if_absent[T](call: Callable[[], T]) -> T | None:
+    """Run a Gmail call whose only caller input is an id (so 400 = bad id) -> None."""
+    # Deferred like gmail_messages_svc: load the SDK on a Gmail call only.
+    from googleapiclient.errors import HttpError  # noqa: PLC0415
+
+    try:
+        return call()
+    except HttpError as exc:
+        if exc.resp.status in (400, 404):
+            return None
+        raise
+
+
+def _b64_bytes(data: str) -> bytes:
+    """Decode base64 in either alphabet (Gmail: url-safe; inline parse: standard)."""
+    url = data.replace("+", "-").replace("/", "_")
+    return base64.urlsafe_b64decode(url + "=" * (-len(url) % 4))
+
+
+def find_draft_attachment(
+    svc: Any,
+    *,
+    draft_id: str,
+    message_id: str,
+    current: list[dict[str, Any]],
+    attachment_id: str,
+) -> dict[str, Any]:
+    """The entry of ``current`` (the draft's files) that ``attachment_id`` names.
+
+    Gmail's ``attachmentId`` is a per-fetch token: every read of the draft can
+    return a different string for the same part, while ``attachments.get``
+    keeps accepting the earlier ones. So an id the caller copied from
+    ``gmail_get_draft`` rarely equals this call's own read. An exact match
+    wins; otherwise the caller's token is downloaded and matched by content.
+    """
+    for meta in current:
+        if meta.get("attachment_id") == attachment_id:
+            return meta
+    blob = _none_if_absent(
+        lambda: _download_attachment_data(svc, message_id, attachment_id)
+    )
+    if blob is None:  # "" is a valid zero-byte file
+        raise DraftAttachmentNotFoundError(attachment_id, draft_id)
+    wanted = _b64_bytes(blob)
+    matches = []
+    for meta in current:
+        size = meta.get("size")
+        if size is not None and size != len(wanted):
+            continue
+        if not meta.get("data"):
+            # Cached on the entry: later lookups and the re-upload reuse it.
+            meta["data"] = _download_attachment_data(
+                svc, message_id, meta.get("attachment_id") or ""
+            )
+        if _b64_bytes(meta["data"]) == wanted:
+            matches.append(meta)
+    if not matches:
+        raise DraftAttachmentNotFoundError(attachment_id, draft_id)
+    if len({(m.get("filename"), m.get("mime_type")) for m in matches}) > 1:
+        raise AmbiguousDraftAttachmentError(attachment_id, draft_id)
+    # Identical name, type and bytes: the copies are interchangeable.
+    return matches[0]
 
 
 def _draft_resource_to_model(draft: dict[str, Any]) -> GmailDraft:
@@ -334,13 +421,16 @@ def _resolve_update_attachments(
     if input.attachments is None:
         return []
 
-    by_id = {a.get("attachment_id"): a for a in current}
     uploads: list[AttachmentUpload] = []
     for item in input.attachments:
         if isinstance(item, AttachmentReference):
-            meta = by_id.get(item.attachment_id)
-            if meta is None:
-                raise _attachment_not_found(item.attachment_id, input.draft_id)
+            meta = find_draft_attachment(
+                svc,
+                draft_id=input.draft_id,
+                message_id=message_id,
+                current=current,
+                attachment_id=item.attachment_id,
+            )
             uploads.append(_existing_to_upload(svc, message_id, meta))
         else:  # AttachmentInput - fresh upload
             uploads.append(

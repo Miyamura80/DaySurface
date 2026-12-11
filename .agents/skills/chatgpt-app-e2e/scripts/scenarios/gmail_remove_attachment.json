@@ -1,0 +1,38 @@
+{
+  "prompt": "in daysurface, draft an email to sam@example.com with subject notes and a small text file notes.txt attached that just says hello",
+  "plan": [
+    {
+      "match": "gmail_compose",
+      "args": {
+        "to": "sam@example.com",
+        "subject": "notes",
+        "body": "<anything>",
+        "attachments": [
+          {
+            "filename": "notes.txt",
+            "mime_type": "text/plain",
+            "data_base64": "aGVsbG8="
+          }
+        ]
+      }
+    }
+  ],
+  "app_uri": "ui://daysurface/gmail_inbox",
+  "expect": {
+    "tool_called": "gmail_compose",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "notes.txt"
+    ],
+    "interaction_rendered": true
+  },
+  "interact": {
+    "click": {
+      "selector": "button[title=\"Remove\"]"
+    },
+    "expect_dom_contains": [
+      "Saved at"
+    ]
+  }
+}

@@ -9,16 +9,28 @@ happy-path check that, when enabled, ``gmail_get_thread`` returns a real parsed
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from common import global_config
-from models.gmail import GmailCurateInboxInput, GmailGetThreadInput
+from models.gmail import (
+    AttachmentInput,
+    GmailComposeInput,
+    GmailCurateInboxInput,
+    GmailGetDraftInput,
+    GmailGetThreadInput,
+    GmailRemoveAttachmentInput,
+)
 from models.pdf_forms import GmailAttachmentSource
 from services import (
     gmail_svc,
     pdf_gmail_bridge,  # noqa: F401 - registers the gmail_attachment resolver
 )
+from services.gmail_attachments_svc import gmail_remove_attachment
 from services.gmail_curate_svc import gmail_curate_inbox
+from services.gmail_draft_helpers import DraftAttachmentNotFoundError
+from services.gmail_drafts_svc import gmail_compose, gmail_get_draft
 from services.gmail_messages_svc import gmail_get_thread
 from services.pdf_ports import resolve_source
 from tests.test_template import TestTemplate
@@ -106,3 +118,55 @@ class TestFakeRotatingPdfAttachment(TestTemplate):
         assert resolved.filename != pdf_gmail_bridge._NEUTRAL_FILENAME
         assert resolved.filename == "referral-agreement.pdf"
         assert resolved.data.startswith(b"%PDF-")
+
+
+class TestFakeRotatingDraftAttachment(TestTemplate):
+    """Draft attachment ids rotate per read, as in the gmail_remove_attachment report."""
+
+    def _draft(self, monkeypatch):
+        monkeypatch.setenv("GMAIL_FAKE_BACKEND", "1")
+        monkeypatch.setattr(global_config, "DEV_ENV", "dev", raising=False)
+        files = [
+            AttachmentInput(
+                filename=name,
+                mime_type="application/pdf",
+                data_base64=base64.urlsafe_b64encode(data).decode("ascii"),
+            )
+            for name, data in (("unsigned.pdf", b"%PDF-un"), ("signed.pdf", b"%PDF-si"))
+        ]
+        return gmail_compose(
+            GmailComposeInput(
+                to="a@example.com", subject="s", body="b", attachments=files
+            )
+        ).draft_id
+
+    def _ids(self, draft_id: str) -> dict[str, str]:
+        draft = gmail_get_draft(GmailGetDraftInput(draft_id=draft_id))
+        return {a.filename or "": a.attachment_id or "" for a in draft.attachments}
+
+    def test_ids_rotate_per_read(self, monkeypatch):
+        draft_id = self._draft(monkeypatch)
+        assert self._ids(draft_id) != self._ids(draft_id)
+
+    def test_remove_with_id_from_get_draft(self, monkeypatch):
+        draft_id = self._draft(monkeypatch)
+        ids = self._ids(draft_id)
+        # Exactly the failing call: a fresh id from gmail_get_draft.
+        result = gmail_remove_attachment(
+            GmailRemoveAttachmentInput(
+                draft_id=draft_id, attachment_id=ids["unsigned.pdf"]
+            )
+        )
+        assert [a.filename for a in result.attachments] == ["signed.pdf"]
+
+    def test_released_id_is_model_facing_not_found(self, monkeypatch):
+        draft_id = self._draft(monkeypatch)
+        stale = self._ids(draft_id)["unsigned.pdf"]
+        gmail_remove_attachment(
+            GmailRemoveAttachmentInput(draft_id=draft_id, attachment_id=stale)
+        )
+        # The edit replaced the message, so the old token is gone.
+        with pytest.raises(DraftAttachmentNotFoundError):
+            gmail_remove_attachment(
+                GmailRemoveAttachmentInput(draft_id=draft_id, attachment_id=stale)
+            )

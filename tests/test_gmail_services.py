@@ -17,6 +17,7 @@ from email import message_from_bytes
 from unittest.mock import MagicMock, patch
 
 import pytest
+from googleapiclient.errors import HttpError
 
 from common import global_config
 from common.token_encryption import PlaintextEncryption
@@ -184,6 +185,12 @@ def _gmail_attachment_blob(raw: bytes = b"PDFBYTES") -> dict:
     """Mimic ``messages().attachments().get()`` - base64url data, padding stripped."""
     data = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return {"data": data, "size": len(raw)}
+
+
+def _http_error_400() -> HttpError:
+    resp = MagicMock()
+    resp.status = 400
+    return HttpError(resp, b"{}")
 
 
 def _attachment_filenames_in_raw(raw_b64: str) -> list[str]:
@@ -2266,6 +2273,40 @@ class TestAddRemoveAttachment(TestTemplate):
         assert mime["Subject"] == "Subj stays"
         assert result.attachments == []
 
+    def test_remove_attachment_with_rotated_token(self):
+        """Regression: the caller's id came from an earlier read of the draft.
+
+        Gmail re-mints ``attachmentId`` per fetch, so this call's own read sees
+        ``att-2`` for the file the caller knows as ``att-1``; both tokens still
+        download the same bytes.
+        """
+        blob = _gmail_attachment_blob()
+        original = _draft_resource_with_attachment(
+            body="Body stays", attachment_id="att-2", size=blob["size"]
+        )
+        echoed = _draft_resource(draft_id="d-1", body="Body stays")
+
+        with _patch_db() as factory:
+            _seed_token(factory)
+            mock = _make_mock_service()
+            mock.users().drafts().get().execute.side_effect = [original, echoed]
+            mock.users().drafts().update().execute.return_value = {"id": "d-1"}
+            mock.users().messages().attachments().get().execute.return_value = blob
+
+            patches = _patch_client(mock)
+            _apply(patches)
+            try:
+                result = gmail_remove_attachment(
+                    GmailRemoveAttachmentInput(
+                        user_id="alice", draft_id="d-1", attachment_id="att-1"
+                    )
+                )
+            finally:
+                _stop(patches)
+
+        assert _attachment_filenames_in_raw(_last_update_raw(mock)) == []
+        assert result.attachments == []
+
     def test_remove_unknown_attachment_raises(self):
         original = _draft_resource_with_attachment(body="body")
 
@@ -2273,6 +2314,10 @@ class TestAddRemoveAttachment(TestTemplate):
             _seed_token(factory)
             mock = _make_mock_service()
             mock.users().drafts().get().execute.return_value = original
+            # Gmail rejects a token it never minted.
+            mock.users().messages().attachments().get().execute.side_effect = (
+                _http_error_400()
+            )
 
             patches = _patch_client(mock)
             _apply(patches)

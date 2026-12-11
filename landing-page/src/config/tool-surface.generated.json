@@ -57,7 +57,7 @@
   },
   {
     "name": "gmail_remove_attachment",
-    "description": "Remove one file from a Gmail draft by its attachment_id and return the draft's remaining attachment list. Only the attachments change - body, subject, and recipients are preserved exactly. The attachment_id comes from any prior draft response or gmail_get_draft."
+    "description": "Remove one file from a Gmail draft by its attachment_id and return the draft's remaining attachment list. Only the attachments change - body, subject, and recipients are preserved exactly. The attachment_id comes from gmail_get_draft or any prior draft response."
   },
   {
     "name": "gmail_reply_to_thread",
