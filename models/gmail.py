@@ -118,7 +118,7 @@ class InlineImageUpload(BaseModel):
 
 
 class AttachmentReference(BaseModel):
-    """Reference to an attachment already present on a draft, by its stable id.
+    """Reference to an attachment already present on a draft, by its id.
 
     Pass this (instead of an ``AttachmentInput``) in ``gmail_update_draft`` to
     keep an existing file on the draft without re-uploading its bytes. The
@@ -128,7 +128,7 @@ class AttachmentReference(BaseModel):
     """
 
     attachment_id: str = Field(
-        description="Stable id of an attachment already on the draft to preserve",
+        description="attachment_id of a file already on the draft, from gmail_get_draft",
         min_length=1,
     )
 
@@ -260,7 +260,8 @@ class GmailRemoveAttachmentInput(BaseModel):
     user_id: str = ""
     draft_id: str
     attachment_id: str = Field(
-        description="Stable id of the attachment to remove", min_length=1
+        description="attachment_id from gmail_get_draft or a prior draft response",
+        min_length=1,
     )
 
 

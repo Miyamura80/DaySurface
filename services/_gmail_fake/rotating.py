@@ -1,9 +1,10 @@
-"""Gmail's per-fetch ``attachmentId`` tokens, mimicked for one fixture part.
+"""Gmail's per-fetch ``attachmentId`` tokens, mimicked for the fake backend.
 
 Real Gmail can hand back a different ``attachmentId`` string for the same part
 on every fetch while ``attachments.get`` keeps accepting the older ones. The
-``t-1003`` fixture thread reproduces that so the pdf_open e2e path cannot pass
-with a resolver that string-matches the caller's id. Split out of
+``t-1003`` fixture thread and every stored draft reproduce that, so the
+pdf_open and draft-attachment e2e paths cannot pass with code that
+string-matches the caller's id. Split out of
 ``backend.py`` to keep that module under the file-length limit.
 """
 
@@ -75,3 +76,34 @@ def rotating_attachment_bytes(attachment_id: str) -> bytes | None:
     prefix is not served.
     """
     return _referral_pdf() if attachment_id in _MINTED_TOKENS else None
+
+
+# Per-read alias -> the stored id it stands for. Drafts get the same per-fetch
+# tokens as the fixture thread: every drafts.get re-mints each out-of-line
+# part's id, so a draft tool that string-matches the caller's id against its
+# own read fails here as it does against real Gmail.
+_DRAFT_ALIASES: dict[str, str] = {}
+
+
+def with_draft_aliases(draft: dict[str, Any]) -> dict[str, Any]:
+    """Copy a stored draft with every ``attachmentId`` replaced by a fresh alias."""
+    rotated = copy.deepcopy(draft)
+    stack: list[Any] = [rotated]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            body = node.get("body")
+            stored = body.get("attachmentId") if isinstance(body, dict) else None
+            if stored:
+                alias = f"{stored}.r{next(_TOKEN_SEQ)}"
+                _DRAFT_ALIASES[alias] = stored
+                body["attachmentId"] = alias
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return rotated
+
+
+def stored_draft_attachment_id(attachment_id: str) -> str:
+    """The stored id behind a draft alias; any other id is returned unchanged."""
+    return _DRAFT_ALIASES.get(attachment_id, attachment_id)

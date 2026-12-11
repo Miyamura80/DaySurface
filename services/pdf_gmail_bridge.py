@@ -18,7 +18,6 @@ variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +29,7 @@ from models.gmail import (
 from models.pdf_forms import GmailAttachmentSource, PdfDelivery, PdfExportedAttachment
 from services import ModelFacingError
 from services.gmail_attachments_svc import gmail_add_attachment
+from services.gmail_draft_helpers import _none_if_absent
 from services.gmail_messages_svc import gmail_get_attachment
 from services.gmail_svc import (
     GmailAttachmentTooLargeError,
@@ -74,23 +74,6 @@ class _Part:
     attachment_id: str
     size: int | None
     maybe_pdf: bool
-
-
-def _none_if_absent[T](call: Callable[[], T]) -> T | None:
-    """Run an id-carrying Gmail call; 400 (malformed id) / 404 (unknown id) -> None.
-
-    Only wrap calls whose sole caller-supplied input is an id, so a 400 can
-    only mean a bad id rather than a request bug this would hide.
-    """
-    # Deferred like gmail_messages_svc: load the SDK on a Gmail call only.
-    from googleapiclient.errors import HttpError  # noqa: PLC0415
-
-    try:
-        return call()
-    except HttpError as exc:
-        if exc.resp.status in (400, 404):
-            return None
-        raise
 
 
 def _thread_messages(svc: Any, message_id: str) -> list[dict[str, Any]]:

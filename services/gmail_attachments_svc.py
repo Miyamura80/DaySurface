@@ -18,12 +18,12 @@ from models.gmail import (
 )
 from services import service
 from services.gmail_draft_helpers import (
-    _attachment_not_found,
     _current_attachments,
     _existing_to_upload,
     _get_draft_resource,
     _rebuild_draft,
     _resolve_inline_images,
+    find_draft_attachment,
     on_draft,
 )
 from services.gmail_svc import _get_gmail_client, _parse_message_resource
@@ -126,7 +126,7 @@ def gmail_add_attachment(
         "Remove one file from a Gmail draft by its attachment_id and return the "
         "draft's remaining attachment list. Only the attachments change - body, "
         "subject, and recipients are preserved exactly. The attachment_id comes "
-        "from any prior draft response or gmail_get_draft."
+        "from gmail_get_draft or any prior draft response."
     ),
     input_model=GmailRemoveAttachmentInput,
     output_model=GmailDraftAttachmentsResult,
@@ -141,9 +141,14 @@ def gmail_remove_attachment(
     parsed, message_id = _load_draft_for_attachment_edit(svc, input.draft_id)
 
     current = _current_attachments(parsed)
-    remaining = [a for a in current if a.get("attachment_id") != input.attachment_id]
-    if len(remaining) == len(current):
-        raise _attachment_not_found(input.attachment_id, input.draft_id)
+    target = find_draft_attachment(
+        svc,
+        draft_id=input.draft_id,
+        message_id=message_id,
+        current=current,
+        attachment_id=input.attachment_id,
+    )
+    remaining = [a for a in current if a is not target]
     uploads = [_existing_to_upload(svc, message_id, a) for a in remaining]
     return _rebuild_preserving_content(
         svc,

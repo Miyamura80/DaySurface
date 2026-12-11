@@ -38,7 +38,12 @@ from types import SimpleNamespace
 from typing import Any
 
 from services._gmail_fake.fixtures import _DEMO_EMAIL, _THREADS, _b64url, _headers
-from services._gmail_fake.rotating import rotating_attachment_bytes, with_rotated_ids
+from services._gmail_fake.rotating import (
+    rotating_attachment_bytes,
+    stored_draft_attachment_id,
+    with_draft_aliases,
+    with_rotated_ids,
+)
 
 # Module-level so drafts survive across the per-call client instances.
 _DRAFTS: dict[str, dict[str, Any]] = {}
@@ -281,7 +286,7 @@ class _Drafts:
         draft = self._store.get(draft_id)
         if draft is None:
             return _MissingDraft(draft_id)
-        return _Executable(draft)
+        return _Executable(with_draft_aliases(draft))
 
     def send(self, **kwargs: Any) -> _Executable:
         draft_id = (kwargs.get("body") or {}).get("id") or ""
@@ -324,8 +329,11 @@ class _Attachments:
         # update re-downloads existing files by id to carry them across the
         # whole-message replace, so these must round-trip or any draft with an
         # attachment becomes unsaveable.
-        attachment_id = kwargs.get("id") or ""
+        attachment_id = stored_draft_attachment_id(kwargs.get("id") or "")
         stored = _ATTACHMENT_BYTES.get(attachment_id)
+        if stored is None and attachment_id.startswith("fatt-"):
+            # A draft file released by an edit, send or discard: Gmail 404s.
+            raise _http_404(f"attachment {attachment_id}")
         if stored is None:
             stored = rotating_attachment_bytes(attachment_id)
         if stored is not None:
