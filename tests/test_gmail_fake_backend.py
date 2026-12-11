@@ -13,9 +13,14 @@ import pytest
 
 from common import global_config
 from models.gmail import GmailCurateInboxInput, GmailGetThreadInput
-from services import gmail_svc
+from models.pdf_forms import GmailAttachmentSource
+from services import (
+    gmail_svc,
+    pdf_gmail_bridge,  # noqa: F401 - registers the gmail_attachment resolver
+)
 from services.gmail_curate_svc import gmail_curate_inbox
 from services.gmail_messages_svc import gmail_get_thread
+from services.pdf_ports import resolve_source
 from tests.test_template import TestTemplate
 
 
@@ -69,3 +74,35 @@ class TestGmailFakeBackend(TestTemplate):
         monkeypatch.setattr(global_config, "DEV_ENV", "prod", raising=False)
         with pytest.raises(RuntimeError, match="production"):
             gmail_svc._maybe_fake_gmail_client()
+
+
+class TestFakeRotatingPdfAttachment(TestTemplate):
+    """The t-1003 fixture reproduces the pdf_open bug report offline."""
+
+    def _thread_attachment(self, monkeypatch):
+        monkeypatch.setenv("GMAIL_FAKE_BACKEND", "1")
+        monkeypatch.setattr(global_config, "DEV_ENV", "dev", raising=False)
+        thread = gmail_get_thread(GmailGetThreadInput(thread_id="t-1003"))
+        reply = thread.messages[-1]
+        (att,) = [a for a in reply.attachments if a.filename]
+        return thread, reply, att
+
+    def test_attachment_id_rotates_per_fetch(self, monkeypatch):
+        _, _, first = self._thread_attachment(monkeypatch)
+        _, _, second = self._thread_attachment(monkeypatch)
+        assert first.attachment_id != second.attachment_id
+
+    def test_pdf_open_with_thread_id_and_stale_token(self, monkeypatch):
+        thread, reply, att = self._thread_attachment(monkeypatch)
+        assert reply.message_id != thread.thread_id  # the PDF is on the reply
+        # Exactly the failing call from the bug report: thread id as message_id.
+        resolved = resolve_source(
+            "u1",
+            GmailAttachmentSource(
+                message_id=thread.thread_id, attachment_id=att.attachment_id
+            ),
+        )
+        # Recovered from the reply, not the neutral fallback name.
+        assert resolved.filename != pdf_gmail_bridge._NEUTRAL_FILENAME
+        assert resolved.filename == "referral-agreement.pdf"
+        assert resolved.data.startswith(b"%PDF-")

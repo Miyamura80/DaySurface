@@ -47,6 +47,14 @@ _QUOTED_REPLY_HTML = (
 )
 
 
+# Base of the one fixture attachment whose id the backend re-mints on every
+# fetch, mimicking Gmail's per-fetch ``attachmentId`` tokens.
+ROTATING_ATTACHMENT_ID = "att-referral"
+
+_REFERRAL_INTRO = "Hi, introducing you to our referral programme. Agreement to follow."
+_REFERRAL_REPLY = "Attached is the referral agreement to sign. Thanks!"
+
+
 def _headers(d: dict[str, str]) -> list[dict[str, str]]:
     return [{"name": k, "value": v} for k, v in d.items()]
 
@@ -121,6 +129,72 @@ _THREADS: dict[str, dict[str, Any]] = {
                     },
                 },
             }
+        ],
+    },
+    # Reproduces the pdf_open bug report shape: the thread id equals its FIRST
+    # message's id (as in real Gmail), and the PDF sits on the REPLY - so a
+    # caller passing the thread id as message_id must still find it. The
+    # backend re-mints ``att-referral`` per fetch (see ROTATING_ATTACHMENT_ID).
+    "t-1003": {
+        "id": "t-1003",
+        "messages": [
+            {
+                "id": "t-1003",
+                "threadId": "t-1003",
+                "snippet": "Introducing you to the referral programme...",
+                # 2026-12-08T09:00:00Z, matching the Date header.
+                "internalDate": "1796720400000",
+                "labelIds": ["INBOX"],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": _headers(
+                        {
+                            "From": "Morgan Reyes <morgan@example.com>",
+                            "To": _DEMO_EMAIL,
+                            "Subject": "Referral agreement to sign",
+                            "Date": "Tue, 08 Dec 2026 09:00:00 +0000",
+                        }
+                    ),
+                    "body": {
+                        "data": _b64url(_REFERRAL_INTRO),
+                        "size": len(_REFERRAL_INTRO),
+                    },
+                },
+            },
+            {
+                "id": "m-4",
+                "threadId": "t-1003",
+                "snippet": "Attached is the referral agreement to sign.",
+                # 2026-12-08T10:30:00Z, matching the Date header.
+                "internalDate": "1796725800000",
+                "labelIds": ["INBOX", "UNREAD"],
+                "payload": {
+                    "mimeType": "multipart/mixed",
+                    "headers": _headers(
+                        {
+                            "From": "Morgan Reyes <morgan@example.com>",
+                            "To": _DEMO_EMAIL,
+                            "Subject": "Re: Referral agreement to sign",
+                            "Date": "Tue, 08 Dec 2026 10:30:00 +0000",
+                        }
+                    ),
+                    "parts": [
+                        {
+                            "mimeType": "text/plain",
+                            "body": {
+                                "data": _b64url(_REFERRAL_REPLY),
+                                "size": len(_REFERRAL_REPLY),
+                            },
+                        },
+                        {
+                            "mimeType": "application/pdf",
+                            "filename": "referral-agreement.pdf",
+                            # size is filled in by the backend from the bytes.
+                            "body": {"attachmentId": ROTATING_ATTACHMENT_ID},
+                        },
+                    ],
+                },
+            },
         ],
     },
 }

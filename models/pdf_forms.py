@@ -54,7 +54,7 @@ class GmailAttachmentSource(BaseModel):
         min_length=1,
     )
     attachment_id: str = Field(
-        description="Stable attachment id from a gmail_get_thread attachment entry",
+        description="attachment_id from a gmail_get_thread attachment entry",
         min_length=1,
     )
 

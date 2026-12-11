@@ -274,7 +274,10 @@ try {
   // describes your work?" (no Skip: pick a role, Continue), a "Skip setup?" dialog
   // ("Go to ChatGPT"), "Import work from other AI apps" (Skip). The state persists
   // in CODEX_HOME, so later launches go straight in.
-  const box = win.locator('[contenteditable="true"], textarea').first();
+  // Visible match only: the app ships more than one new-chat layout, and in
+  // the "What should we build?" one the first editable in DOM order is hidden,
+  // so a bare .first() waits 30s on it while the real composer sits on screen.
+  const box = win.locator('[contenteditable="true"], textarea').filter({ visible: true }).first();
   for (let i = 0; i < 10; i++) {
     if (await box.isVisible().catch(() => false)) break;
     const go = win.getByText("Go to ChatGPT", { exact: true }).first();

@@ -1,0 +1,42 @@
+{
+  "prompt": "in daysurface, open the PDF attached to email thread t-1003 and request my signature on it: page 1, x=140 y=545",
+  "plan": [
+    {
+      "match": "gmail_get_thread",
+      "args": {
+        "thread_id": "t-1003"
+      }
+    },
+    {
+      "match": "pdf_open",
+      "args": {
+        "source": {
+          "type": "gmail_attachment",
+          "message_id": "<m-4, or t-1003 as in the bug report>",
+          "attachment_id": "<att-referral-N echoed by gmail_get_thread>"
+        }
+      }
+    },
+    {
+      "match": "pdf_request_signature",
+      "args": {
+        "doc_id": "<from pdf_open>",
+        "placement": {
+          "page": 1,
+          "x": 140.0,
+          "y": 545.0
+        }
+      }
+    }
+  ],
+  "app_uri": "ui://daysurface/pdf_signer",
+  "expect": {
+    "tool_called": "pdf_open",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "referral-agreement.pdf",
+      "Awaiting your signature"
+    ]
+  }
+}

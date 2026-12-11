@@ -38,6 +38,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from services._gmail_fake.fixtures import _DEMO_EMAIL, _THREADS, _b64url, _headers
+from services._gmail_fake.rotating import rotating_attachment_bytes, with_rotated_ids
 
 # Module-level so drafts survive across the per-call client instances.
 _DRAFTS: dict[str, dict[str, Any]] = {}
@@ -57,6 +58,13 @@ _ID_SEQ = itertools.count(1)
 
 def _next_id(prefix: str) -> str:
     return f"{prefix}-{next(_ID_SEQ)}"
+
+
+def _http_404(what: str) -> Exception:
+    from googleapiclient.errors import HttpError  # noqa: PLC0415
+
+    body = f'{{"error": {{"code": 404, "message": "no {what}"}}}}'
+    return HttpError(SimpleNamespace(status=404, reason="Not Found"), body.encode())
 
 
 def _release_attachments(payload: dict[str, Any] | None) -> None:
@@ -198,7 +206,7 @@ class _Threads:
                 f"fake Gmail backend has no fixture thread {tid!r}; add it to "
                 "_THREADS in services/_gmail_fake/fixtures.py"
             )
-        return _Executable(_THREADS[tid])
+        return _Executable(with_rotated_ids(_THREADS[tid]))
 
     def list(self, **kwargs: Any) -> _Executable:
         # gmail_curate_inbox lists thread stubs, then batch-fetches each full
@@ -316,7 +324,10 @@ class _Attachments:
         # update re-downloads existing files by id to carry them across the
         # whole-message replace, so these must round-trip or any draft with an
         # attachment becomes unsaveable.
-        stored = _ATTACHMENT_BYTES.get(kwargs.get("id") or "")
+        attachment_id = kwargs.get("id") or ""
+        stored = _ATTACHMENT_BYTES.get(attachment_id)
+        if stored is None:
+            stored = rotating_attachment_bytes(attachment_id)
         if stored is not None:
             return _Executable(
                 {
@@ -337,6 +348,15 @@ class _Attachments:
 class _Messages:
     def attachments(self) -> _Attachments:
         return _Attachments()
+
+    def get(self, **kwargs: Any) -> _Executable:
+        message_id = kwargs.get("id")
+        for thread in _THREADS.values():
+            for message in thread["messages"]:
+                if message["id"] == message_id:
+                    return _Executable(with_rotated_ids(message))
+        # Real Gmail answers an unknown message id with a 404.
+        raise _http_404(f"message {message_id}")
 
 
 class _Users:
