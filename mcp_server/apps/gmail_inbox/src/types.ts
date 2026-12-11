@@ -46,15 +46,7 @@ export type DraftAttachment = {
   message_id?: string;
 };
 
-export type Draft = {
-  draft_id: string;
-  to?: string;
-  cc?: string;
-  subject?: string;
-  body?: string;
-  thread_id?: string;
-  attachments?: DraftAttachment[];
-};
+export type Draft = ComposerDraft;
 
 export type Thread = {
   thread_id: string;

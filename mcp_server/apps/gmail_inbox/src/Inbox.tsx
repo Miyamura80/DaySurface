@@ -433,15 +433,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
           onFastReply={fastReply}
           onSmartReply={smartReply}
           onForward={forwardMessage}
-          onEditDraft={(d) => openComposer({
-            draft_id: d.draft_id,
-            to: d.to,
-            cc: d.cc,
-            subject: d.subject,
-            body: d.body,
-            thread_id: d.thread_id,
-            attachments: d.attachments,
-          })}
+          onEditDraft={openComposer}
         />
       )}
       {status && <div style={statusStyle}>{status}</div>}

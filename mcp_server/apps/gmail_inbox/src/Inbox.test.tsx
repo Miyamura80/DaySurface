@@ -98,6 +98,27 @@ const htmlThread: Thread = {
 };
 
 describe("Inbox", () => {
+  it("keeps Bcc when editing a saved draft from its thread", async () => {
+    const draft = { draft_id: "draft-1", bcc: "blind@example.com" };
+    const thread = { ...plainThread, draft };
+    const { app, callServerTool } = makeMcpApp({ threadResults: { tA: thread } });
+    render(<Inbox mcpApp={app} />);
+    app.ontoolresult?.({ structuredContent: thread });
+
+    fireEvent.click(await screen.findByTestId("draft-card"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+      target: { value: "New body" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cc/Bcc" }));
+    expect(screen.getByRole("textbox", { name: "Bcc" })).toHaveValue(draft.bcc);
+    await waitFor(() => {
+      expect(callServerTool).toHaveBeenCalledWith({
+        name: "gmail_composer.save_draft",
+        arguments: expect.objectContaining({ ...draft, body: "New body" }),
+      });
+    }, { timeout: 2000 });
+  });
+
   it("renders empty state before any tool result", () => {
     const { app } = makeMcpApp();
     render(<Inbox mcpApp={app} />);
