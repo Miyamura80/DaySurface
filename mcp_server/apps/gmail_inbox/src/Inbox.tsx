@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { CaretLeft } from "@phosphor-icons/react";
 import type {
   Coverage,
@@ -68,20 +68,15 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
   const [error, setError] = useState<string | null>(null);
   const [showScores, setShowScores] = useState(true);
   const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
-  const composerDraftRef = useRef<ComposerDraft | null>(null);
-  useEffect(() => { composerDraftRef.current = composerDraft; }, [composerDraft]);
-  // On narrow screens the reader/composer is a separate full-screen view, so
-  // opening a composer draft must navigate there - otherwise it stays hidden
-  // behind the inbox list.
-  useEffect(() => {
-    if (narrow && composerDraft) setViewMode("reader");
-  }, [narrow, composerDraft]);
-  // On wide viewports the layout is always two-pane (the selected thread shows
-  // in the right pane), so the full-screen "reader" view must not persist when
-  // a narrow viewport widens - otherwise the user is stranded in single-pane.
-  useEffect(() => {
-    if (!narrow && viewMode === "reader") setViewMode("inbox");
-  }, [narrow, viewMode]);
+  const openComposer = useCallback((draft: ComposerDraft) => {
+    setComposerDraft(draft);
+    setViewMode("reader");
+  }, []);
+  const [previousNarrow, setPreviousNarrow] = useState(narrow);
+  if (previousNarrow !== narrow) {
+    setPreviousNarrow(narrow);
+    setViewMode(narrow && composerDraft ? "reader" : "inbox");
+  }
   // Monotonic id for openThread; only the most-recent request may mutate state.
   const openSeqRef = useRef(0);
 
@@ -93,7 +88,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
   // check below is the whole race guard (a late upgrade for a thread the user
   // navigated away from no-ops). Do not call this from interactive paths
   // without routing it through openSeqRef like openThread does.
-  const upgradeThread = async (thread_id: string) => {
+  const upgradeThread = useCallback(async (thread_id: string) => {
     try {
       const raw = await mcpApp.callServerTool({
         name: "gmail_inbox.open_thread",
@@ -106,61 +101,9 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
     } catch {
       // Keep the lean thread on failure - text still renders fine.
     }
-  };
-
-  useEffect(() => {
-    let received = false;
-    const handler = (raw: unknown) => {
-      const draft = extractDraft(raw);
-      if (draft) {
-        setComposerDraft(draft);
-        return;
-      }
-      const data = extractStructuredContent<
-        CurateResult & Thread & Partial<GetCurationResult>
-      >(raw);
-      if (data && Array.isArray(data.threads)) {
-        received = true;
-        setThreads(data.threads);
-        setCoverage(null);
-        setViewMode("inbox");
-      } else if (data && Array.isArray(data.records)) {
-        // Banked ledger verdicts (inbox_get_curation): render from persistent
-        // curation + surface coverage instead of a fresh recompute.
-        received = true;
-        setThreads(curationToThreads(data.records));
-        setCoverage(data.coverage ?? null);
-        setViewMode("inbox");
-      } else if (data && typeof data.thread_id === "string" && Array.isArray(data.messages)) {
-        received = true;
-        setThread(data as unknown as Thread);
-        setSelectedId(data.thread_id);
-        setViewMode("reader");
-        pushThreadContext(data as unknown as Thread);
-        void upgradeThread(data.thread_id);
-      }
-    };
-    // Prefer draining the buffer installed at startup: it replays a result the
-    // host delivered before this effect ran (so a thread-open renders its reader
-    // instead of losing the result). Falls back to a plain handler assignment
-    // when no buffer was provided (e.g. unit tests construct Inbox directly).
-    if (resultBuffer) {
-      resultBuffer.drainInto(handler);
-    } else {
-      mcpApp.ontoolresult = handler;
-    }
-    // Last-resort fallback: if nothing was ever received (no buffer AND the live
-    // result was still missed), proactively fetch the curated inbox after a delay.
-    const timer = setTimeout(() => {
-      if (!received) refresh();
-    }, 800);
-    return () => {
-      clearTimeout(timer);
-      if (mcpApp.ontoolresult === handler) mcpApp.ontoolresult = undefined;
-    };
   }, [mcpApp]);
 
-  const pushThreadContext = (data: Thread | null) => {
+  const pushThreadContext = useCallback((data: Thread | null) => {
     if (!data || data.messages.length === 0) {
       mcpApp.callServerTool({
         name: "gmail_inbox.set_focus",
@@ -186,7 +129,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
         })),
       },
     });
-  };
+  }, [mcpApp]);
 
   const openThread = async (thread_id: string) => {
     const seq = ++openSeqRef.current;
@@ -213,7 +156,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
     }
   };
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     setStatus(null);
     setError(null);
     try {
@@ -231,7 +174,64 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
     } catch (err) {
       setError(errMsg(err));
     }
-  };
+  }, [mcpApp]);
+
+  const toolDelivery = useRef({ app: mcpApp, received: false });
+  const connectInbox = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    if (toolDelivery.current.app !== mcpApp) {
+      toolDelivery.current = { app: mcpApp, received: false };
+    }
+    const delivery = toolDelivery.current;
+    const handler = (raw: unknown) => {
+      const draft = extractDraft(raw);
+      if (draft) {
+        openComposer(draft);
+        return;
+      }
+      const data = extractStructuredContent<
+        CurateResult & Thread & Partial<GetCurationResult>
+      >(raw);
+      if (data && Array.isArray(data.threads)) {
+        delivery.received = true;
+        setThreads(data.threads);
+        setCoverage(null);
+        setViewMode("inbox");
+      } else if (data && Array.isArray(data.records)) {
+        // Banked ledger verdicts (inbox_get_curation): render from persistent
+        // curation + surface coverage instead of a fresh recompute.
+        delivery.received = true;
+        setThreads(curationToThreads(data.records));
+        setCoverage(data.coverage ?? null);
+        setViewMode("inbox");
+      } else if (data && typeof data.thread_id === "string" && Array.isArray(data.messages)) {
+        delivery.received = true;
+        setThread(data as unknown as Thread);
+        setSelectedId(data.thread_id);
+        setViewMode("reader");
+        pushThreadContext(data as unknown as Thread);
+        void upgradeThread(data.thread_id);
+      }
+    };
+    // Prefer draining the buffer installed at startup: it replays a result the
+    // host delivered before the inbox mounted (so a thread-open renders its reader
+    // instead of losing the result). Falls back to a plain handler assignment
+    // when no buffer was provided (e.g. unit tests construct Inbox directly).
+    if (resultBuffer) {
+      resultBuffer.drainInto(handler);
+    } else {
+      mcpApp.ontoolresult = handler;
+    }
+    // Last-resort fallback: if nothing was ever received (no buffer AND the live
+    // result was still missed), proactively fetch the curated inbox after a delay.
+    const timer = setTimeout(() => {
+      if (!delivery.received) void refresh();
+    }, 800);
+    return () => {
+      clearTimeout(timer);
+      if (mcpApp.ontoolresult === handler) mcpApp.ontoolresult = undefined;
+    };
+  }, [mcpApp, openComposer, pushThreadContext, refresh, resultBuffer, upgradeThread]);
 
   const markRead = async () => {
     if (!selectedId) return;
@@ -433,7 +433,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
           onFastReply={fastReply}
           onSmartReply={smartReply}
           onForward={forwardMessage}
-          onEditDraft={(d) => setComposerDraft({
+          onEditDraft={(d) => openComposer({
             draft_id: d.draft_id,
             to: d.to,
             cc: d.cc,
@@ -453,9 +453,9 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
     </>
   );
 
-  if (viewMode === "reader") {
+  if (narrow && viewMode === "reader") {
     return (
-      <div style={{ ...(narrow ? appStyleNarrow : appStyle), flexDirection: "column" }}>
+      <div ref={connectInbox} style={{ ...appStyleNarrow, flexDirection: "column" }}>
         <style>{aiReplyStyles}</style>
         {threads && threads.length > 0 && (
           <div style={readerTopBarStyle}>
@@ -467,7 +467,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
             </button>
           </div>
         )}
-        <main style={narrow ? readerPaneNarrowStyle : { ...readerPaneStyle, flex: 1 }}>
+        <main style={readerPaneNarrowStyle}>
           {readerContent}
         </main>
       </div>
@@ -475,7 +475,7 @@ export function Inbox({ mcpApp, resultBuffer }: InboxProps) {
   }
 
   return (
-    <div style={narrow ? appStyleNarrow : appStyle}>
+    <div ref={connectInbox} style={narrow ? appStyleNarrow : appStyle}>
       <style>{aiReplyStyles}</style>
       <InboxList
         narrow={narrow}

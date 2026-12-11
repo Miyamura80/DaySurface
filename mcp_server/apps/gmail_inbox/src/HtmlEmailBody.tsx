@@ -11,12 +11,11 @@
  * State model: `resolved === null` means nothing fetched yet; a Map (possibly
  * with misses) accumulates fetched data: URIs across clicks. The banner stays
  * visible while any URL remains unresolved, so failures and the per-click
- * fetch cap surface as a "Retry" instead of a silent dead end. A sequence ref
- * cancels in-flight fetches when `html` changes under the same component
- * instance (the lean-thread -> full-thread upgrade does exactly that).
+ * fetch cap surface as a "Retry" instead of a silent dead end. Each source has
+ * its own image state, including during a lean-thread to full-thread upgrade.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { extractStructuredContent, splitHtmlAtQuote } from "./helpers";
 import { sanitizeEmailHtml } from "./remoteImages";
 
@@ -33,40 +32,37 @@ export type ServerToolCaller = {
 // stay blocked and the banner offers another round.
 const MAX_REMOTE_IMAGES_PER_FETCH = 20;
 
-export function HtmlEmailBody({
-  html,
-  mcpApp,
-  htmlStyle,
-  quoteToggleStyle,
-  onClick,
-}: {
+type HtmlEmailBodyProps = {
   html: string;
   mcpApp: ServerToolCaller;
   htmlStyle: React.CSSProperties;
   quoteToggleStyle: React.CSSProperties;
   onClick?: (e: React.MouseEvent<HTMLElement>) => void;
-}) {
-  const [showQuoted, setShowQuoted] = useState(false);
-  // The resolved map is KEYED to the html that produced it: when the html
-  // prop swaps (lean -> full thread upgrade), the very first render of the
-  // new content must start fully blocked. An effect-based reset runs a frame
-  // too late and would flash previously-approved images without consent.
-  const [resolvedState, setResolvedState] = useState<{
-    forHtml: string;
-    map: Map<string, string>;
-  } | null>(null);
-  const resolved = resolvedState?.forHtml === html ? resolvedState.map : null;
-  const [loadingImages, setLoadingImages] = useState(false);
-  // Bumped whenever html changes; in-flight fetches compare against it and
-  // drop their result instead of resurrecting state for replaced content.
-  const fetchSeqRef = useRef(0);
+};
 
-  useEffect(() => {
-    fetchSeqRef.current++;
-    // Free the stale map (the render guard above already ignores it).
-    setResolvedState((cur) => (cur?.forHtml === html ? cur : null));
-    setLoadingImages(false);
-  }, [html]);
+export function HtmlEmailBody(props: HtmlEmailBodyProps) {
+  const [showQuoted, setShowQuoted] = useState(false);
+  return (
+    <EmailContent
+      {...props}
+      key={props.html}
+      showQuoted={showQuoted}
+      toggleQuoted={() => setShowQuoted((v) => !v)}
+    />
+  );
+}
+
+function EmailContent({
+  html,
+  mcpApp,
+  htmlStyle,
+  quoteToggleStyle,
+  onClick,
+  showQuoted,
+  toggleQuoted,
+}: HtmlEmailBodyProps & { showQuoted: boolean; toggleQuoted: () => void }) {
+  const [resolved, setResolved] = useState<Map<string, string> | null>(null);
+  const [loadingImages, setLoadingImages] = useState(false);
 
   const { main, quoted } = useMemo(() => splitHtmlAtQuote(html), [html]);
   const mainOut = useMemo(() => sanitizeEmailHtml(main, resolved), [main, resolved]);
@@ -80,7 +76,6 @@ export function HtmlEmailBody({
   }, [mainOut, quotedOut, resolved]);
 
   const showImages = async () => {
-    const seq = fetchSeqRef.current;
     setLoadingImages(true);
     const entries = await Promise.all(
       unresolvedUrls.slice(0, MAX_REMOTE_IMAGES_PER_FETCH).map(
@@ -104,11 +99,10 @@ export function HtmlEmailBody({
         },
       ),
     );
-    if (seq !== fetchSeqRef.current) return; // html changed mid-fetch
-    setResolvedState((prev) => {
-      const next = new Map(prev?.forHtml === html ? prev.map : []);
+    setResolved((prev) => {
+      const next = new Map(prev ?? []);
       for (const entry of entries) if (entry) next.set(entry[0], entry[1]);
-      return { forHtml: html, map: next };
+      return next;
     });
     setLoadingImages(false);
   };
@@ -136,7 +130,7 @@ export function HtmlEmailBody({
       {quotedOut !== null && (
         <>
           <button
-            onClick={() => setShowQuoted((v) => !v)}
+            onClick={toggleQuoted}
             style={quoteToggleStyle}
             title={showQuoted ? "Hide quoted text" : "Show quoted text"}
           >

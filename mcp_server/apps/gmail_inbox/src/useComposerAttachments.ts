@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type React from "react";
 import type { McpAppLike } from "./types";
 import { base64ToBlobUrl, extractStructuredContent, formatFileSize } from "./helpers";
@@ -46,8 +46,15 @@ export function useComposerAttachments(
   const previewBlobRef = useRef<string | null>(null);
   const previewSeqRef = useRef(0);
 
-  useEffect(() => () => {
-    if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
+  const connectFileInput = useCallback((node: HTMLInputElement | null) => {
+    fileInputRef.current = node;
+    if (!node) return;
+    return () => {
+      fileInputRef.current = null;
+      previewSeqRef.current++;
+      if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
+      previewBlobRef.current = null;
+    };
   }, []);
 
   const reject = (r: RejectedAttachment) => setRejected((prev) => [...prev, r]);
@@ -152,6 +159,7 @@ export function useComposerAttachments(
   return {
     rejected,
     fileInputRef,
+    connectFileInput,
     previewData,
     previewLoading,
     handleFileSelect,

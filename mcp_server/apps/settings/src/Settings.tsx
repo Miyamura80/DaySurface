@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { extractStructuredContent, errMsg } from "./extract";
 
 export type SubView = {
@@ -56,17 +56,21 @@ export function Settings({ mcpApp }: Props) {
   }, [mcpApp]);
 
   // Initial data arrives via the triggering tool result; fall back to a fetch.
-  useEffect(() => {
+  const initialRequest = useRef<McpAppLike | null>(null);
+  const connectSettings = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
     const handler = (result: unknown) => {
       const data = extractStructuredContent<Snapshot>(result);
       if (data) setSnap(data);
     };
     mcpApp.ontoolresult = handler;
-    if (!snap) void refresh();
+    if (initialRequest.current !== mcpApp) {
+      initialRequest.current = mcpApp;
+      void refresh();
+    }
     return () => {
       if (mcpApp.ontoolresult === handler) mcpApp.ontoolresult = undefined;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mcpApp, refresh]);
 
   const addEndpoint = async () => {
@@ -141,7 +145,7 @@ export function Settings({ mcpApp }: Props) {
   };
 
   return (
-    <div className="wrap">
+    <div className="wrap" ref={connectSettings}>
       <style>{CSS}</style>
       <h1>Settings</h1>
       {error && (

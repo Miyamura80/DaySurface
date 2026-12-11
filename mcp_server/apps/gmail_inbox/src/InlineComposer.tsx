@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { CheckCircle, PaperclipHorizontal, Trash, Warning } from "@phosphor-icons/react";
 import type { ComposerDraft, McpAppLike, Thread } from "./types";
 import {
@@ -56,13 +56,13 @@ export function InlineComposer({
 }) {
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [discardHover, setDiscardHover] = useState(false);
-  const [localThread, setLocalThread] = useState<Thread | null>(thread);
-  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadResult, setThreadResult] = useState<{ id: string; thread: Thread | null } | null>(null);
   const [pendingAgent, setPendingAgent] = useState<ComposerDraft | null>(null);
   const writer = useDraftWriter({ draft, mcpApp, onDraftChange, onDiscard, onSent });
-  const { saveStatus, slots, updateField } = writer;
+  const { saveStatus, slots, updateField, fieldsRef, localDirtyRef, applyDraft } = writer;
   const {
     fileInputRef,
+    connectFileInput,
     rejected,
     previewData,
     previewLoading,
@@ -75,59 +75,66 @@ export function InlineComposer({
   // the click, so nothing typed, picked or removed after it may look included.
   const sending = saveStatus.kind === "sending";
 
-  // Listen for agent-initiated draft updates via ontoolresult
-  useEffect(() => {
+  const connectDraft = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
     const prevHandler = mcpApp.ontoolresult;
     const handler = (raw: unknown) => {
       const incoming = extractDraft(raw);
       if (!incoming) {
-        if (prevHandler) prevHandler(raw);
+        prevHandler?.(raw);
         return;
       }
-      const current = writer.fieldsRef.current;
-      if (writer.localDirtyRef.current && current && !draftFieldsEqual(current, incoming)) {
+      const current = fieldsRef.current;
+      if (localDirtyRef.current && current && !draftFieldsEqual(current, incoming)) {
         setPendingAgent(incoming);
         return;
       }
-      writer.applyDraft(incoming);
+      applyDraft(incoming);
     };
     mcpApp.ontoolresult = handler;
-    return () => { if (mcpApp.ontoolresult === handler) mcpApp.ontoolresult = prevHandler; };
-  }, [mcpApp]);
 
-  // Auto-fetch thread context
-  useEffect(() => {
-    if (localThread || loadingThread) return;
-    const threadId = draft.thread_id;
-    if (!threadId) return;
     let cancelled = false;
-    setLoadingThread(true);
-    mcpApp.callServerTool({
-      name: "gmail_composer.get_thread",
-      arguments: { thread_id: threadId },
-    }).then((raw) => {
-      if (cancelled) return;
-      const t = extractStructuredContent<Thread>(raw);
-      if (t && Array.isArray(t.messages)) setLocalThread(t);
-    }).catch(() => {}).finally(() => { if (!cancelled) setLoadingThread(false); });
-    return () => { cancelled = true; };
-  }, [draft.thread_id]);
+    const initial = fieldsRef.current;
+    if (initial.draft_id && !initial.to && !initial.subject && !initial.body) {
+      void mcpApp.callServerTool({
+        name: "gmail_composer.refresh",
+        arguments: { draft_id: initial.draft_id },
+      }).then((raw) => {
+        if (cancelled || localDirtyRef.current || fieldsRef.current !== initial) return;
+        const fresh = extractStructuredContent<ComposerDraft>(raw);
+        if (fresh?.draft_id) applyDraft({ ...initial, ...fresh });
+      }).catch(() => {});
+    }
 
-  // Auto-refresh draft fields if they arrived empty
-  useEffect(() => {
-    if (!draft.draft_id) return;
-    if (draft.to || draft.subject || draft.body) return;
+    return () => {
+      cancelled = true;
+      if (mcpApp.ontoolresult === handler) mcpApp.ontoolresult = prevHandler;
+    };
+  }, [applyDraft, fieldsRef, localDirtyRef, mcpApp]);
+
+  const threadId = draft.thread_id;
+  const suppliedThread = !threadId || thread?.thread_id === threadId ? thread : null;
+  const needsThread = Boolean(threadId && !suppliedThread);
+  const matchingResult = threadResult?.id === threadId ? threadResult : null;
+  const loadingThread = needsThread && !matchingResult;
+  const effectiveThread = suppliedThread ?? matchingResult?.thread;
+  const loadConversation = useCallback((node: HTMLHeadingElement | null) => {
+    if (!node || !threadId || !needsThread) return;
     let cancelled = false;
-    mcpApp.callServerTool({
-      name: "gmail_composer.refresh",
-      arguments: { draft_id: draft.draft_id },
-    }).then((raw) => {
-      if (cancelled) return;
-      const d = extractStructuredContent<ComposerDraft>(raw);
-      if (d && d.draft_id) onDraftChange({ ...draft, ...d });
-    }).catch(() => {});
+    void (async () => {
+      let loaded: Thread | null = null;
+      try {
+        const result = await mcpApp.callServerTool({
+          name: "gmail_composer.get_thread",
+          arguments: { thread_id: threadId },
+        });
+        const data = extractStructuredContent<Thread>(result);
+        if (data && Array.isArray(data.messages)) loaded = data;
+      } catch { /* thread context is optional */ }
+      if (!cancelled) setThreadResult({ id: threadId, thread: loaded });
+    })();
     return () => { cancelled = true; };
-  }, [draft.draft_id]);
+  }, [mcpApp, needsThread, threadId]);
 
   const applyAgentUpdate = () => {
     if (!pendingAgent) return;
@@ -137,7 +144,7 @@ export function InlineComposer({
 
   if (saveStatus.kind === "sent") {
     return (
-      <div style={{ padding: 16 }}>
+      <div ref={connectDraft} style={{ padding: 16 }}>
         <div style={composerSentStyle}>
           <CheckCircle size={20} weight="fill" style={{ marginRight: 6, verticalAlign: "middle" }} />
           Message sent
@@ -146,19 +153,18 @@ export function InlineComposer({
     );
   }
 
-  const effectiveThread = localThread || thread;
   const allMsgs = effectiveThread?.messages ?? [];
   const sentMessages = allMsgs;
   const first = sentMessages[0] ?? allMsgs[0];
   const subject = first?.subject || draft.subject || "(no subject)";
 
   return (
-    <div style={{ fontFamily: "'Google Sans', Roboto, Arial, sans-serif" }}>
+    <div ref={connectDraft} style={{ fontFamily: "'Google Sans', Roboto, Arial, sans-serif" }}>
       <button onClick={onBack} style={composerBackBtnStyle}>
         ← Back to inbox
       </button>
 
-      <h2 style={composerSubjectStyle}>{subject}</h2>
+      <h2 ref={loadConversation} style={composerSubjectStyle}>{subject}</h2>
 
       {loadingThread && (
         <div style={{ color: "#5f6368", fontSize: 13, padding: "8px 0" }}>Loading conversation…</div>
@@ -176,7 +182,7 @@ export function InlineComposer({
       )}
 
       {/* --- Compose card (Gmail Material 3 elevation) --- */}
-      <div style={composerCardStyle}>
+      <div ref={writer.commitDraft} style={composerCardStyle}>
         <div style={composerFieldRow}>
           <span style={composerFieldLabel}>To</span>
           <input
@@ -267,7 +273,7 @@ export function InlineComposer({
 
         {/* Hidden file input */}
         <input
-          ref={fileInputRef}
+          ref={connectFileInput}
           type="file"
           multiple
           style={{ display: "none" }}

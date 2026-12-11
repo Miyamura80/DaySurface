@@ -176,7 +176,7 @@ describe("Inbox", () => {
     const buffer = bufferToolResults(app);
     // Host delivers the thread result BEFORE <Inbox> mounts (the race).
     app.ontoolresult?.({ structuredContent: plainThread });
-    render(<Inbox mcpApp={app} resultBuffer={buffer} />);
+    render(<Inbox mcpApp={app} resultBuffer={buffer} />, { reactStrictMode: true });
     // The buffered result is drained on mount -> reader renders the thread, not
     // the curated inbox.
     expect(await screen.findByTestId("msg-m1")).toBeInTheDocument();

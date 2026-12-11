@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ComposerDraft, ComposerSaveStatus, DraftAttachment, McpAppLike } from "./types";
 import { callWriteTool, confirmSend, draftFieldsEqual, errMsg, extractStructuredContent } from "./helpers";
 import { reportComposerAction } from "./modelContext";
@@ -46,21 +46,22 @@ export function useDraftWriter({
   const draftId = draft.draft_id;
   const [saveStatus, setSaveStatus] = useState<ComposerSaveStatus>({ kind: "idle" });
   const keyRef = useRef(0);
-  const nextKey = () => ++keyRef.current;
+  const nextKey = useCallback(() => ++keyRef.current, []);
   const [slots, setSlotsState] = useState<AttachmentSlot[]>(
     () => labelReply([], draft.attachments ?? [], nextKey),
   );
   // Mirrors `slots` synchronously: a queued write runs after renders it did not
   // see, and must build on the latest list rather than a stale closure.
   const slotsRef = useRef(slots);
-  const setSlots = (next: AttachmentSlot[]) => {
+  const setSlots = useCallback((next: AttachmentSlot[]) => {
     slotsRef.current = next;
     setSlotsState(next);
-  };
-  const confirmed = () => slotsRef.current.filter(isConfirmed);
+  }, []);
+  const confirmed = useCallback(() => slotsRef.current.filter(isConfirmed), []);
   /** Replace the confirmed files, keeping picks still waiting (minus `uploaded`). */
-  const setConfirmed = (next: ConfirmedSlot[], uploaded?: number) =>
+  const setConfirmed = useCallback((next: ConfirmedSlot[], uploaded?: number) => {
     setSlots([...next, ...slotsRef.current.filter((s) => s.kind === "pending" && s.key !== uploaded)]);
+  }, [setSlots]);
   // Files the user removed whose remove is still queued: hidden, still counted.
   const [removing, setRemoving] = useState<ReadonlySet<number>>(new Set());
 
@@ -80,25 +81,25 @@ export function useDraftWriter({
   // write "saved" over the send's error.
   const writeGenRef = useRef(0);
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
-  const enqueue = <T,>(task: () => Promise<T>): Promise<T> => {
+  const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
     const run = chainRef.current.then(task);
     chainRef.current = run.catch(() => {});
     return run;
-  };
+  }, []);
   const report = (s: ComposerSaveStatus) => { if (!closingRef.current) setSaveStatus(s); };
-
-  useEffect(() => { fieldsRef.current = draft; }, [draft]);
 
   // A refresh or agent edit brings a new file list. It goes through the queue
   // so it cannot interleave with a write; if it is stale, the next remove
   // fails, re-reads the draft and retries.
   const syncedRef = useRef(draft.attachments);
-  useEffect(() => {
+  const commitDraft = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    fieldsRef.current = draft;
     const incoming = draft.attachments;
     if (!incoming || incoming === syncedRef.current) return;
     syncedRef.current = incoming;
     void enqueue(async () => setConfirmed(labelReply(expectedOf(confirmed()), incoming, nextKey)));
-  }, [draft.attachments]);
+  }, [confirmed, draft, enqueue, nextKey, setConfirmed]);
 
   const fieldArgs = (d: ComposerDraft) => ({
     draft_id: draftId,
@@ -163,12 +164,12 @@ export function useDraftWriter({
   };
 
   /** Take an agent's version of the draft over the user's unsaved edits. */
-  const applyDraft = (d: ComposerDraft) => {
+  const applyDraft = useCallback((d: ComposerDraft) => {
     if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
     fieldsRef.current = d;
     onDraftChange(d);
     localDirtyRef.current = false;
-  };
+  }, [onDraftChange]);
 
   /**
    * Upload one pick. Its slot and its place in the queue are taken now, before
@@ -312,6 +313,7 @@ export function useDraftWriter({
     slotsRef,
     fieldsRef,
     localDirtyRef,
+    commitDraft,
     updateField,
     applyDraft,
     addFile,

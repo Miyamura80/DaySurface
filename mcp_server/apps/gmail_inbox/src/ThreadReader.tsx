@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   Archive,
   ArrowCounterClockwise,
@@ -44,11 +44,15 @@ export function ThreadReader({
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewBlobRef = useRef<string | null>(null);
 
-  useEffect(() => () => {
-    if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
-  }, []);
-
   const previewSeqRef = useRef(0);
+  const connectPreviewOwner = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    return () => {
+      previewSeqRef.current++;
+      if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
+      previewBlobRef.current = null;
+    };
+  }, []);
 
   const closePreview = () => {
     previewSeqRef.current++;
@@ -97,7 +101,7 @@ export function ThreadReader({
   const subject = first?.subject || "(no subject)";
   return (
     <>
-      <div style={actionsStyle}>
+      <div ref={connectPreviewOwner} style={actionsStyle}>
         <button onClick={onRefresh} style={iconBtnStyle} title="Refresh">
           <ArrowCounterClockwise size={16} />
         </button>
