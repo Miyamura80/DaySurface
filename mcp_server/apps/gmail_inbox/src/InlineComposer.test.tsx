@@ -146,6 +146,21 @@ describe("InlineComposer send/autosave race", () => {
     expect(send?.arguments.body).toBe("Final words.");
   });
 
+  it("sends only the recipients shown in the composer", async () => {
+    const { app, settle, calls } = makeMcpApp();
+    renderComposer(app);
+
+    await editAndFireAutosave();
+    await settle("gmail_composer.save_draft", { structuredContent: { draft_id: "d1" } });
+    fireEvent.click(screen.getByText("Send"));
+    await settle("gmail_composer.send", sendOk);
+
+    expect(calls.find((call) => call.name === "gmail_composer.save_draft")?.arguments.bcc)
+      .toBeUndefined();
+    expect(calls.find((call) => call.name === "gmail_composer.send")?.arguments)
+      .toMatchObject({ to: "margaret@example.com", cc: "", bcc: "" });
+  });
+
   it("does not fire a second send while one is in flight", async () => {
     const { app, settle, countOf, flush } = makeMcpApp();
     renderComposer(app);

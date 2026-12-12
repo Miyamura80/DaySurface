@@ -265,7 +265,13 @@ export function useDraftWriter({
     const fields = fieldsRef.current;
     try {
       // Queued behind file edits made before the click, which it includes.
-      const sent = await enqueue(() => confirmSend(mcpApp, fieldArgs(fields)));
+      const sent = await enqueue(() => confirmSend(mcpApp, {
+        ...fieldArgs(fields),
+        // Send to the addresses shown in the composer, including blank fields.
+        to: fields.to ?? "",
+        cc: fields.cc ?? "",
+        bcc: fields.bcc ?? "",
+      }));
       doneRef.current = true;
       setSaveStatus({ kind: "sent", message_id: sent.message_id });
       void reportComposerAction(mcpApp, "sent", fields, sent);
