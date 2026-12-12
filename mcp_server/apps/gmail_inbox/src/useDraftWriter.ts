@@ -267,10 +267,12 @@ export function useDraftWriter({
       // Queued behind file edits made before the click, which it includes.
       const sent = await enqueue(() => confirmSend(mcpApp, {
         ...fieldArgs(fields),
-        // Send to the addresses shown in the composer, including blank fields.
+        // Send the fields shown in the composer, including blank values.
         to: fields.to ?? "",
         cc: fields.cc ?? "",
         bcc: fields.bcc ?? "",
+        subject: fields.subject ?? "",
+        body: fields.body ?? "",
       }));
       doneRef.current = true;
       setSaveStatus({ kind: "sent", message_id: sent.message_id });
