@@ -87,6 +87,22 @@ describe("HtmlEmailBody", () => {
     expect(screen.queryByTestId("show-images-banner")).toBeNull();
   });
 
+  it("keeps keyboard focus and quote visibility when the thread provides fuller HTML", () => {
+    const app = makeApp();
+    const quote = '<blockquote class="gmail_quote">Earlier message</blockquote>';
+    const { rerender } = renderBody(app, "<p>Lean reply</p>" + quote);
+    const toggle = screen.getByTitle("Show quoted text");
+    toggle.focus();
+    fireEvent.click(toggle);
+
+    rerender(
+      <HtmlEmailBody html={"<p>Full reply</p>" + quote} mcpApp={app} htmlStyle={{}} quoteToggleStyle={{}} />,
+    );
+    expect(screen.getByTitle("Hide quoted text")).toHaveFocus();
+    expect(screen.getByText("Earlier message")).toBeVisible();
+    expect(screen.getByText("Full reply")).toBeVisible();
+  });
+
   it("drops in-flight results when the html prop changes (no stale resurrection)", async () => {
     let release: (v: unknown) => void = () => {};
     const gate = new Promise((r) => (release = r));

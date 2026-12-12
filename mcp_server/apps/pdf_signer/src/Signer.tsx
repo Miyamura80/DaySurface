@@ -9,7 +9,7 @@
 // show a native confirmation dialog before sealing.
 
 import "./polyfills";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 // Static worker import: sandboxed host iframes (Goose's mcp-app-guest) block
 // both spawning a Worker from the inlined data: URL AND the dynamic import
@@ -198,9 +198,9 @@ export function Signer({
   );
 
   // The pdf_request_signature tool result carries the doc_id to review. The
-  // entry point buffers results delivered before this effect runs (host can
-  // race the mount); drainInto replays them and takes over live delivery.
-  useEffect(() => {
+  // entry point buffers results delivered before the panel mounts.
+  const connectSigner = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
     const handler = (result: unknown) => {
       const data = extractStructuredContent<{ doc_id?: unknown }>(result);
       const docId = typeof data?.doc_id === "string" ? data.doc_id : null;
@@ -284,17 +284,17 @@ export function Signer({
   };
 
   if (phase === "waiting") {
-    return <div style={styles.centered}>Waiting for a document to sign…</div>;
+    return <div ref={connectSigner} style={styles.centered}>Waiting for a document to sign…</div>;
   }
   if (phase === "loading") {
-    return <div style={styles.centered}>Loading document…</div>;
+    return <div ref={connectSigner} style={styles.centered}>Loading document…</div>;
   }
   if (phase === "error" && !doc) {
-    return <div style={{ ...styles.centered, color: "#b3261e" }}>{error}</div>;
+    return <div ref={connectSigner} style={{ ...styles.centered, color: "#b3261e" }}>{error}</div>;
   }
 
   return (
-    <div style={styles.shell}>
+    <div ref={connectSigner} style={styles.shell}>
       <header style={styles.header}>
         <span style={styles.filename}>{doc?.filename}</span>
         {phase === "signed" && outcome ? (
