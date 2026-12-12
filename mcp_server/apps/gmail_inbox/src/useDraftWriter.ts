@@ -88,26 +88,13 @@ export function useDraftWriter({
   }, []);
   const report = (s: ComposerSaveStatus) => { if (!closingRef.current) setSaveStatus(s); };
 
-  // A refresh or agent edit brings a new file list. It goes through the queue
-  // so it cannot interleave with a write; if it is stale, the next remove
-  // fails, re-reads the draft and retries.
-  const syncedRef = useRef(draft.attachments);
-  const commitDraft = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    fieldsRef.current = draft;
-    const incoming = draft.attachments;
-    if (!incoming || incoming === syncedRef.current) return;
-    syncedRef.current = incoming;
-    void enqueue(async () => setConfirmed(labelReply(expectedOf(confirmed()), incoming, nextKey)));
-  }, [confirmed, draft, enqueue, nextKey, setConfirmed]);
-
   const fieldArgs = (d: ComposerDraft) => ({
     draft_id: draftId,
-    to: d.to ?? "",
-    cc: d.cc ?? "",
-    bcc: d.bcc ?? "",
-    subject: d.subject ?? "",
-    body: d.body ?? "",
+    to: d.to,
+    cc: d.cc,
+    bcc: d.bcc,
+    subject: d.subject,
+    body: d.body,
   });
 
   const replyFiles = (raw: unknown) =>
@@ -166,10 +153,14 @@ export function useDraftWriter({
   /** Take an agent's version of the draft over the user's unsaved edits. */
   const applyDraft = useCallback((d: ComposerDraft) => {
     if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
+    const incoming = d.attachments;
+    if (incoming && incoming !== fieldsRef.current.attachments) {
+      void enqueue(async () => setConfirmed(labelReply(expectedOf(confirmed()), incoming, nextKey)));
+    }
     fieldsRef.current = d;
     onDraftChange(d);
     localDirtyRef.current = false;
-  }, [onDraftChange]);
+  }, [confirmed, enqueue, nextKey, onDraftChange, setConfirmed]);
 
   /**
    * Upload one pick. Its slot and its place in the queue are taken now, before
@@ -313,7 +304,6 @@ export function useDraftWriter({
     slotsRef,
     fieldsRef,
     localDirtyRef,
-    commitDraft,
     updateField,
     applyDraft,
     addFile,

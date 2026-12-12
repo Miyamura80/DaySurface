@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Archive,
   ArrowCounterClockwise,
@@ -6,14 +6,13 @@ import {
   Sparkle,
 } from "@phosphor-icons/react";
 import type { Draft, McpAppLike, Thread, ThreadMessage } from "./types";
-import { base64ToBlobUrl, extractStructuredContent, isPreviewable } from "./helpers";
 import {
   CollapsibleMessage,
   DraftCard,
   MarkDoneButton,
-  type PreviewAttachment,
 } from "./MessageComponents";
-import { PreviewModal, type PreviewData } from "./AttachmentPreview";
+import { PreviewModal } from "./AttachmentPreview";
+import { useAttachmentPreview } from "./useAttachmentPreview";
 import { actionsStyle, iconBtnStyle, mutedStyle, replyContextInputStyle } from "./styles";
 
 export function ThreadReader({
@@ -40,63 +39,8 @@ export function ThreadReader({
   onEditDraft: (draft: Draft) => void;
 }) {
   const [replyContext, setReplyContext] = useState("");
-  const [previewData, setPreviewData] = useState<PreviewData | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const previewBlobRef = useRef<string | null>(null);
-
-  const previewSeqRef = useRef(0);
-  const connectPreviewOwner = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    return () => {
-      previewSeqRef.current++;
-      if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
-      previewBlobRef.current = null;
-    };
-  }, []);
-
-  const closePreview = () => {
-    previewSeqRef.current++;
-    if (previewBlobRef.current) {
-      URL.revokeObjectURL(previewBlobRef.current);
-      previewBlobRef.current = null;
-    }
-    setPreviewData(null);
-    setPreviewLoading(false);
-  };
-
-  const showPreview = (b64: string, mime: string, filename: string) => {
-    previewSeqRef.current++;
-    setPreviewLoading(false);
-    if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
-    const url = base64ToBlobUrl(b64, mime);
-    previewBlobRef.current = url;
-    setPreviewData({ url, filename, mime_type: mime });
-  };
-
-  const previewAttachment = async (att: PreviewAttachment) => {
-    const mime = att.mime_type || "application/octet-stream";
-    if (!isPreviewable(mime)) return;
-    if (att.data) {
-      showPreview(att.data, mime, att.filename || "attachment");
-      return;
-    }
-    if (!att.attachment_id || !att.message_id) return;
-    const seq = ++previewSeqRef.current;
-    setPreviewLoading(true);
-    try {
-      const raw = await mcpApp.callServerTool({
-        name: "gmail_composer.get_attachment",
-        arguments: { message_id: att.message_id, attachment_id: att.attachment_id },
-      });
-      if (seq !== previewSeqRef.current) return;
-      const parsed = extractStructuredContent<{ data_base64?: string }>(raw);
-      const b64 = parsed?.data_base64;
-      if (b64) {
-        showPreview(b64, mime, att.filename || "attachment");
-      }
-    } catch { /* preview is best-effort */ }
-    if (seq === previewSeqRef.current) setPreviewLoading(false);
-  };
+  const { connectPreviewOwner, previewData, previewLoading, closePreview, previewAttachment } =
+    useAttachmentPreview(mcpApp);
   const displayMsgs = thread.messages;
   const first = displayMsgs[0] ?? thread.messages[0];
   const subject = first?.subject || "(no subject)";

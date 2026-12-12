@@ -40,29 +40,27 @@ type HtmlEmailBodyProps = {
   onClick?: (e: React.MouseEvent<HTMLElement>) => void;
 };
 
-export function HtmlEmailBody(props: HtmlEmailBodyProps) {
-  const [showQuoted, setShowQuoted] = useState(false);
-  return (
-    <EmailContent
-      {...props}
-      key={props.html}
-      showQuoted={showQuoted}
-      toggleQuoted={() => setShowQuoted((v) => !v)}
-    />
-  );
+type ImageState = {
+  source: { html: string };
+  resolved: Map<string, string> | null;
+  loading: boolean;
+};
+
+function imageState(html: string): ImageState {
+  return { source: { html }, resolved: null, loading: false };
 }
 
-function EmailContent({
+export function HtmlEmailBody({
   html,
   mcpApp,
   htmlStyle,
   quoteToggleStyle,
   onClick,
-  showQuoted,
-  toggleQuoted,
-}: HtmlEmailBodyProps & { showQuoted: boolean; toggleQuoted: () => void }) {
-  const [resolved, setResolved] = useState<Map<string, string> | null>(null);
-  const [loadingImages, setLoadingImages] = useState(false);
+}: HtmlEmailBodyProps) {
+  const [showQuoted, setShowQuoted] = useState(false);
+  const [images, setImages] = useState(() => imageState(html));
+  if (images.source.html !== html) setImages(imageState(html));
+  const { resolved, loading: loadingImages } = images;
 
   const { main, quoted } = useMemo(() => splitHtmlAtQuote(html), [html]);
   const mainOut = useMemo(() => sanitizeEmailHtml(main, resolved), [main, resolved]);
@@ -76,7 +74,7 @@ function EmailContent({
   }, [mainOut, quotedOut, resolved]);
 
   const showImages = async () => {
-    setLoadingImages(true);
+    setImages({ ...images, loading: true });
     const entries = await Promise.all(
       unresolvedUrls.slice(0, MAX_REMOTE_IMAGES_PER_FETCH).map(
         async (url): Promise<[string, string] | null> => {
@@ -99,12 +97,12 @@ function EmailContent({
         },
       ),
     );
-    setResolved((prev) => {
-      const next = new Map(prev ?? []);
-      for (const entry of entries) if (entry) next.set(entry[0], entry[1]);
-      return next;
+    setImages((current) => {
+      if (current.source !== images.source) return current;
+      const resolved = new Map(current.resolved ?? []);
+      for (const entry of entries) if (entry) resolved.set(entry[0], entry[1]);
+      return { ...current, resolved, loading: false };
     });
-    setLoadingImages(false);
   };
 
   return (
@@ -130,7 +128,7 @@ function EmailContent({
       {quotedOut !== null && (
         <>
           <button
-            onClick={toggleQuoted}
+            onClick={() => setShowQuoted((visible) => !visible)}
             style={quoteToggleStyle}
             title={showQuoted ? "Hide quoted text" : "Show quoted text"}
           >

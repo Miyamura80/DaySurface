@@ -126,7 +126,7 @@ export function PreviewModal({ preview, onClose }: { preview: PreviewData; onClo
           <span style={{ fontSize: 14, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {preview.filename}
           </span>
-          <button onClick={onClose} style={previewCloseBtn}>×</button>
+          <button onClick={onClose} style={previewCloseBtn} aria-label="Close preview">×</button>
         </div>
         <div style={previewBodyStyle}>
           {preview.mime_type === "application/pdf" ? (
