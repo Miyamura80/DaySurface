@@ -83,6 +83,11 @@ _APPROVAL_REFUSED = [
 ]
 
 
+def _graded(rows: list[dict]) -> list[dict]:
+    """Rows without the raw result ``text`` (kept for ``result_contains``)."""
+    return [{k: v for k, v in r.items() if k != "text"} for r in rows]
+
+
 def _write_session(tmp_path: Path, *lines: str) -> str:
     path = tmp_path / "rollout.jsonl"
     path.write_text("\n".join(lines) + "\n")
@@ -107,10 +112,11 @@ class TestSessionEvents(TestTemplate):
                 tmp_path, _call("c1", "webhook_settings"), _output("c1", output)
             )
         )
-        assert rows == [
+        assert _graded(rows) == [
             {"event": "call", "tool": "webhook_settings"},
             {"event": "result", "tool": "webhook_settings", "ok": ok},
         ]
+        assert rows[1]["text"] == json.dumps(output)
 
     @pytest.mark.parametrize(
         ("result", "ok"),
@@ -134,7 +140,10 @@ class TestSessionEvents(TestTemplate):
             }
         )
         rows = probe._session_events(_write_session(tmp_path, end))
-        assert rows == [{"event": "result", "tool": "webhook_settings", "ok": ok}]
+        assert _graded(rows) == [
+            {"event": "result", "tool": "webhook_settings", "ok": ok}
+        ]
+        assert rows[0]["text"] == json.dumps(result)
 
 
 class TestAssertScenario(TestTemplate):
@@ -158,6 +167,40 @@ class TestAssertScenario(TestTemplate):
         )
         assert probe.assert_scenario(str(scenario)) == 1
         assert "RESULT: FAIL" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("output", "want", "code"),
+        [
+            (_OK_JSON, ["subscriptions"], 0),
+            (_OK_JSON, ["Board pack"], 1),
+            # Text in a failed result does not count, even when it matches.
+            (_TOOL_ERROR, ["gmail_list_inbox"], 1),
+        ],
+    )
+    def test_result_contains(self, tmp_path, monkeypatch, capsys, output, want, code):
+        """``result_contains`` grades the tool-under-test's successful payload,
+        for a headless tool whose answer never reaches the iframe."""
+        monkeypatch.setattr(probe, "E2E_HOME", str(tmp_path))
+        session = _write_session(
+            tmp_path, _call("c1", "webhook_settings"), _output("c1", output)
+        )
+        (tmp_path / "pw_result_demo.json").write_text(
+            json.dumps({"session": session, "rendered": True})
+        )
+        scenario = tmp_path / "demo.json"
+        scenario.write_text(
+            json.dumps(
+                {
+                    "expect": {
+                        "tool_called": "webhook_settings",
+                        "round_trip": False,
+                        "result_contains": want,
+                    }
+                }
+            )
+        )
+        assert probe.assert_scenario(str(scenario)) == code
+        capsys.readouterr()
 
 
 class TestScenarioOracles(TestTemplate):
