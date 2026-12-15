@@ -116,7 +116,7 @@ class TestSessionEvents(TestTemplate):
             {"event": "call", "tool": "webhook_settings"},
             {"event": "result", "tool": "webhook_settings", "ok": ok},
         ]
-        assert rows[1]["text"] == json.dumps(output)
+        assert rows[1]["text"] == probe._plain_text(output)
 
     @pytest.mark.parametrize(
         ("result", "ok"),
@@ -143,7 +143,7 @@ class TestSessionEvents(TestTemplate):
         assert _graded(rows) == [
             {"event": "result", "tool": "webhook_settings", "ok": ok}
         ]
-        assert rows[0]["text"] == json.dumps(result)
+        assert rows[0]["text"] == probe._plain_text(result)
 
 
 class TestAssertScenario(TestTemplate):
@@ -175,6 +175,14 @@ class TestAssertScenario(TestTemplate):
             (_OK_JSON, ["Board pack"], 1),
             # Text in a failed result does not count, even when it matches.
             (_TOOL_ERROR, ["gmail_list_inbox"], 1),
+            # Matched unescaped: the tool's JSON carries \u00eb and \" escapes
+            # (json.dumps default), which a raw substring match would miss.
+            (
+                "Wall time: 0.1 seconds\nOutput:\n"
+                + json.dumps({"to": "Zoë", "s": '"final"'}),
+                ["Zoë", '"final"'],
+                0,
+            ),
         ],
     )
     def test_result_contains(self, tmp_path, monkeypatch, capsys, output, want, code):

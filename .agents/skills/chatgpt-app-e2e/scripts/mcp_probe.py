@@ -15,6 +15,7 @@ Usage:
   python3 mcp_probe.py calls <session.jsonl>    # print the calls/results parsed from a rollout
 """
 
+import contextlib
 import json
 import os
 import re
@@ -57,7 +58,7 @@ def _session_events(path: str) -> list[dict]:
                     "event": "result",
                     "tool": tool,
                     "ok": _end_ok(p.get("result")),
-                    "text": json.dumps(p.get("result")),
+                    "text": _plain_text(p.get("result")),
                 }
             )
         elif kind in ("function_call_output", "custom_tool_call_output"):
@@ -66,10 +67,41 @@ def _session_events(path: str) -> list[dict]:
                     "event": "result",
                     "tool": tool,
                     "ok": _output_ok(p.get("output")),
-                    "text": json.dumps(p.get("output")),
+                    "text": _plain_text(p.get("output")),
                 }
             )
     return rows
+
+
+def _plain_text(value: object) -> str:
+    """The string values of a tool result, unescaped, joined by newlines.
+
+    ``result_contains`` must match what the tool returned, not a JSON encoding
+    of it (which escapes quotes and turns non-ASCII into ``\\uXXXX``). A Codex
+    output is often a text blob holding the tool's JSON after a ``Wall time``
+    header, so a string that parses as JSON is decoded and walked too.
+    """
+    parts: list[str] = []
+
+    def walk(v: object) -> None:
+        if isinstance(v, dict):
+            for item in v.values():
+                walk(item)
+        elif isinstance(v, list):
+            for item in v:
+                walk(item)
+        elif isinstance(v, str):
+            parts.append(v)
+            body = _WALL_TIME.sub("", v, count=1).strip()
+            parsed: object = None
+            if body[:1] in ("{", "["):
+                with contextlib.suppress(ValueError):
+                    parsed = json.loads(body)
+            if parsed is not None:
+                walk(parsed)
+
+    walk(value)
+    return "\n".join(parts)
 
 
 def _end_ok(res: object) -> bool:
