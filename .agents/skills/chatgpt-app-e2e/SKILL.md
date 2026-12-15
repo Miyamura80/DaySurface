@@ -162,8 +162,10 @@ A scenario is JSON in `scripts/scenarios/<name>.json`:
   `GMAIL_FAKE_BACKEND=1`** (see below).
 - `expect` - checked by `mcp_probe.py`: `tool_called` + `round_trip` (from the
   session rollout, substring-matched, so `webhook_settings` matches however the
-  build spells the server-qualified name) and `app_rendered` + `dom_contains`
-  (from the rendered iframe).
+  build spells the server-qualified name), optional `result_contains` (strings
+  that must all appear in one successful result of `tool_called`, for a headless
+  tool whose answer never reaches the iframe) and `app_rendered` +
+  `dom_contains` (from the rendered iframe).
 - `seed` (optional) - a script in `scripts/` that `run_test.sh` runs before
   driving, for scenarios needing a fixture row the shared seed doesn't create
   (the `pdf_sign_*` scenarios use `seed_pdf_doc.py` for the `e2e-nda-doc` PDF).
@@ -404,7 +406,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 | `scenarios/gmail_remote_images.json` | remote-image pipeline - assert the blocked-by-default "Show images" banner, click it, assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically) |
 | `scenarios/pdf_open_gmail_attachment.json` | the model opens thread `t-1003`, calls `pdf_open` on the reply's PDF and requests a signature; assert the `pdf_signer` app renders `referral-agreement.pdf`. The fake re-mints that attachment's id on every fetch, as Gmail does, so a resolver that string-matches the id fails here |
 | `scenarios/gmail_remove_attachment.json` | the model drafts an email with `notes.txt` attached via `gmail_compose`; clicking the chip's × calls `gmail_composer.remove_attachment` → assert "Saved at". The fake re-mints every draft attachment id on each read, as Gmail does, so a remove that string-matches the id fails here |
-| `scenarios/gmail_list_drafts.json` | the model drafts an email via `gmail_compose` (composer iframe renders), then calls the headless `gmail_list_drafts`; `round_trip` grades the list call, so an `isError` result fails. The fake rejects any parameter the real Gmail method lacks (`services/_gmail_fake/params.py`), which is what makes the old `metadataHeaders` crash visible here. `shot_<name>.final.png` captures the finished chat |
+| `scenarios/gmail_list_drafts.json` | the model drafts an email via `gmail_compose` (composer iframe renders), then calls the headless `gmail_list_drafts`; `round_trip` grades the list call, so an `isError` result fails, and `result_contains` requires the listed draft. The fake rejects any parameter the real Gmail method lacks (`services/_gmail_fake/params.py`), which is what makes the old `metadataHeaders` crash visible here. `shot_<name>.final.png` captures the finished chat |
 | `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
 | `scenarios/pdf_sign_ceremony.json` | type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
 | `scenarios/pdf_sign_cancel.json` | same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |

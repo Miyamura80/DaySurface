@@ -50,10 +50,15 @@ def _allowed(resource_path: str, method: str) -> frozenset[str] | None:
     spec = node.get("methods", {}).get(method)
     if spec is None:
         return None
-    params = spec.get("parameters", {})
-    # Discovery's global parameters (fields, alt, quotaUser, ...) and the
-    # request body are accepted on every method.
-    return frozenset(params) | frozenset(doc.get("parameters", {})) | {"body"}
+    allowed = set(spec.get("parameters", {})) | set(doc.get("parameters", {}))
+    # Mirrors googleapiclient.discovery._fix_up_parameters and
+    # _fix_up_media_upload: ``body`` only on payload methods that define a
+    # request, the media keywords only on methods that take an upload.
+    if spec.get("httpMethod") in {"PUT", "POST", "PATCH"} and "request" in spec:
+        allowed.add("body")
+    if "mediaUpload" in spec:
+        allowed |= {"media_body", "media_mime_type"}
+    return frozenset(allowed)
 
 
 def check(resource_path: str, method: str, kwargs: dict[str, Any]) -> None:

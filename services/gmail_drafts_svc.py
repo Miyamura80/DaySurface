@@ -107,8 +107,8 @@ def gmail_list_drafts(input: GmailListDraftsInput) -> GmailListDraftsResult:
     fetched: dict[str, dict] = {}
     batch = svc.new_batch_http_request()
     for did in draft_ids:
-        # drafts.get has no ``metadataHeaders`` parameter (only messages.get
-        # does): passing it makes the discovery client raise TypeError, which
+        # drafts.get has no ``metadataHeaders`` parameter (messages.get and
+        # threads.get do): passing it makes the discovery client raise TypeError, which
         # the MCP layer sanitizes to a bare "Error executing tool". The
         # metadata format already returns every header, To/Subject included.
         req = svc.users().drafts().get(userId="me", id=did, format="metadata")

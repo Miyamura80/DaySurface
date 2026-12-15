@@ -23,9 +23,14 @@ class TestFakeGmailParams(TestTemplate):
 
     def test_messages_get_accepts_metadata_headers(self):
         svc = build_fake_gmail_client()
-        svc.users().threads().get(
-            userId="me", id="t-1001", format="metadata", metadataHeaders=["From"]
+        svc.users().messages().get(
+            userId="me", id="m-1", format="metadata", metadataHeaders=["From"]
         )
+
+    def test_body_only_on_payload_methods(self):
+        svc = build_fake_gmail_client()
+        with pytest.raises(TypeError, match="body"):
+            svc.users().drafts().get(userId="me", id="d", body={})
 
     def test_accessor_methods_take_no_check(self):
         svc = build_fake_gmail_client()
@@ -38,4 +43,5 @@ class TestFakeGmailParams(TestTemplate):
             GmailComposeInput(to="a@example.com", subject="Board pack", body="hi")
         )
         result = gmail_list_drafts(GmailListDraftsInput(limit=10))
-        assert "Board pack" in [d.subject for d in result.drafts]
+        match = next(d for d in result.drafts if d.subject == "Board pack")
+        assert match.to == "a@example.com"

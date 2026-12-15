@@ -1,5 +1,5 @@
 {
-  "comment": "gmail_list_drafts is headless (no ui:// app); the composer iframe from gmail_compose is what renders. The draft must exist first: the old crash (metadataHeaders on drafts.get) only fired with >= 1 draft, and the fake Gmail backend now rejects unknown params like the real client. round_trip grades gmail_list_drafts itself, so an isError result fails the run.",
+  "comment": "gmail_list_drafts is headless (no ui:// app); the composer iframe from gmail_compose is what renders. The draft must exist first: the old crash (metadataHeaders on drafts.get) only fired with >= 1 draft, and the fake Gmail backend now rejects unknown params like the real client. round_trip grades gmail_list_drafts itself, so an isError result fails the run, and result_contains requires its payload to list the new draft. The body text is not asserted: the model words it freely.",
   "prompt": "draft an email to dana@northwind.vc, subject Board pack, saying the board pack is attached. then list my daysurface drafts",
   "plan": [
     {
@@ -17,6 +17,10 @@
   "expect": {
     "tool_called": "gmail_list_drafts",
     "round_trip": true,
+    "result_contains": [
+      "dana@northwind.vc",
+      "Board pack"
+    ],
     "app_rendered": true,
     "dom_contains": [
       "dana@northwind.vc",

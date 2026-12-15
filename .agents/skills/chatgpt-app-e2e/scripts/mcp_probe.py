@@ -53,11 +53,21 @@ def _session_events(path: str) -> list[dict]:
             rows.append({"event": "call", "tool": tool})
         elif kind == "mcp_tool_call_end":
             rows.append(
-                {"event": "result", "tool": tool, "ok": _end_ok(p.get("result"))}
+                {
+                    "event": "result",
+                    "tool": tool,
+                    "ok": _end_ok(p.get("result")),
+                    "text": json.dumps(p.get("result")),
+                }
             )
         elif kind in ("function_call_output", "custom_tool_call_output"):
             rows.append(
-                {"event": "result", "tool": tool, "ok": _output_ok(p.get("output"))}
+                {
+                    "event": "result",
+                    "tool": tool,
+                    "ok": _output_ok(p.get("output")),
+                    "text": json.dumps(p.get("output")),
+                }
             )
     return rows
 
@@ -177,6 +187,19 @@ def assert_scenario(scenario_path: str) -> int:
     if exp.get("round_trip", True) and not got_result:
         fails.append(
             "expected a tool result to return from /mcp (round-trip); none observed"
+        )
+    # What the tool under test returned, for a headless tool whose answer never
+    # reaches the iframe: every string must appear in one successful result.
+    want_result = exp.get("result_contains") or []
+    if want_result and not any(
+        e.get("event") == "result"
+        and e.get("ok")
+        and (want_tool or "") in (e.get("tool") or "")
+        and all(t in (e.get("text") or "") for t in want_result)
+        for e in new
+    ):
+        fails.append(
+            f"expected a successful {want_tool or 'tool'} result containing {want_result}; none did"
         )
 
     # --- record 2: the rendered iframe (Playwright's DOM readout) ---
