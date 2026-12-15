@@ -50,11 +50,21 @@ def _allowed(resource_path: str, method: str) -> frozenset[str] | None:
     spec = node.get("methods", {}).get(method)
     if spec is None:
         return None
-    allowed = set(spec.get("parameters", {})) | set(doc.get("parameters", {}))
+    from googleapiclient.discovery import (  # noqa: PLC0415 - deferred like _discovery
+        HTTP_PAYLOAD_METHODS,
+        STACK_QUERY_PARAMETERS,
+    )
+
+    allowed = (
+        set(spec.get("parameters", {}))
+        | set(doc.get("parameters", {}))
+        | set(STACK_QUERY_PARAMETERS)
+    )
     # Mirrors googleapiclient.discovery._fix_up_parameters and
-    # _fix_up_media_upload: ``body`` only on payload methods that define a
-    # request, the media keywords only on methods that take an upload.
-    if spec.get("httpMethod") in {"PUT", "POST", "PATCH"} and "request" in spec:
+    # _fix_up_media_upload, using its own constants: undocumented stack query
+    # parameters on every method, ``body`` only on payload methods that define
+    # a request, the media keywords only on methods that take an upload.
+    if spec.get("httpMethod") in HTTP_PAYLOAD_METHODS and "request" in spec:
         allowed.add("body")
     if "mediaUpload" in spec:
         allowed |= {"media_body", "media_mime_type"}

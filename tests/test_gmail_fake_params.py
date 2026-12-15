@@ -27,6 +27,10 @@ class TestFakeGmailParams(TestTemplate):
             userId="me", id="m-1", format="metadata", metadataHeaders=["From"]
         )
 
+    def test_stack_query_params_accepted_everywhere(self):
+        svc = build_fake_gmail_client()
+        svc.users().messages().get(userId="me", id="m-1", trace="t", pp=False)
+
     def test_body_only_on_payload_methods(self):
         svc = build_fake_gmail_client()
         with pytest.raises(TypeError, match="body"):
