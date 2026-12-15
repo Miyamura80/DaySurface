@@ -508,6 +508,9 @@ try {
   }
   result.session = newSession(before);
   log(`session: ${result.session} (turn_complete=${result.turn_complete})`);
+  // The finished chat, for tools whose answer is the model's reply rather than
+  // the iframe (e.g. a headless call made after the app rendered).
+  if (shot) await win.screenshot({ path: shot.replace(/\.png$/, ".final.png") }).catch(() => {});
   if (recorder) await win.waitForTimeout(3000); // end the clip on the result, not the close
 
   writeResult();

@@ -1,0 +1,26 @@
+{
+  "comment": "gmail_list_drafts is headless (no ui:// app); the composer iframe from gmail_compose is what renders. The draft must exist first: the old crash (metadataHeaders on drafts.get) only fired with >= 1 draft, and the fake Gmail backend now rejects unknown params like the real client. round_trip grades gmail_list_drafts itself, so an isError result fails the run.",
+  "prompt": "draft an email to dana@northwind.vc, subject Board pack, saying the board pack is attached. then list my daysurface drafts",
+  "plan": [
+    {
+      "match": "gmail_compose",
+      "args": {
+        "to": "dana@northwind.vc",
+        "subject": "Board pack"
+      }
+    },
+    {
+      "match": "gmail_list_drafts"
+    }
+  ],
+  "app_uri": "ui://daysurface/gmail_inbox",
+  "expect": {
+    "tool_called": "gmail_list_drafts",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "dana@northwind.vc",
+      "Board pack"
+    ]
+  }
+}

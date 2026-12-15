@@ -192,6 +192,11 @@ when it loses. The fake serves both paths from the same fixture thread, and
 deterministic instead of ~30% flaky. `gmail_get_thread`'s round-trip is still
 proven independently via the tool-call log regardless of which view renders.
 
+**Parameters are checked like the real client.** Each fake method rejects a
+keyword its real Gmail method lacks, using the discovery document bundled with
+`googleapiclient` (`services/_gmail_fake/params.py`), and raises the same
+`TypeError`. Without it the fake's `**kwargs` hid a crash the real client hit.
+
 **Drafts are real, only persistence is faked.** `_Drafts` keeps an in-memory
 store keyed by draft id: `create`/`update` parse the base64url RFC 5322 message
 the *real* MIME builder produced and re-emit it in `format=full` shape, so the
@@ -399,6 +404,7 @@ Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 | `scenarios/gmail_remote_images.json` | remote-image pipeline - assert the blocked-by-default "Show images" banner, click it, assert the `gmail_inbox.fetch_image` round-trip re-renders as "Retry" (fixture URL is `.invalid`, so the SSRF guard rejects it deterministically) |
 | `scenarios/pdf_open_gmail_attachment.json` | the model opens thread `t-1003`, calls `pdf_open` on the reply's PDF and requests a signature; assert the `pdf_signer` app renders `referral-agreement.pdf`. The fake re-mints that attachment's id on every fetch, as Gmail does, so a resolver that string-matches the id fails here |
 | `scenarios/gmail_remove_attachment.json` | the model drafts an email with `notes.txt` attached via `gmail_compose`; clicking the chip's × calls `gmail_composer.remove_attachment` → assert "Saved at". The fake re-mints every draft attachment id on each read, as Gmail does, so a remove that string-matches the id fails here |
+| `scenarios/gmail_list_drafts.json` | the model drafts an email via `gmail_compose` (composer iframe renders), then calls the headless `gmail_list_drafts`; `round_trip` grades the list call, so an `isError` result fails. The fake rejects any parameter the real Gmail method lacks (`services/_gmail_fake/params.py`), which is what makes the old `metadataHeaders` crash visible here. `shot_<name>.final.png` captures the finished chat |
 | `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
 | `scenarios/pdf_sign_ceremony.json` | type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
 | `scenarios/pdf_sign_cancel.json` | same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |
