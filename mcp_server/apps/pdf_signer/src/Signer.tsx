@@ -1,7 +1,8 @@
 // pdf_signer MCP App - the human half of the signing ceremony.
 //
 // The host renders this iframe when pdf_request_signature locks a document.
-// The user reviews every page (all pages render into one scrollable column,
+// A ceremony can have several signers (e.g. a director, then a witness who is
+// physically present) who sign in turn on this device. Each signer reviews every page (all pages render into one scrollable column,
 // with the signature placement highlighted), types their full legal name,
 // ticks the consent checkbox, and clicks Sign - which calls the app-only
 // pdf_signer.sign tool. The model never sees this UI and cannot drive it;
@@ -10,48 +11,22 @@
 
 import "./polyfills";
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
-// Static worker import: sandboxed host iframes (Goose's mcp-app-guest) block
-// both spawning a Worker from the inlined data: URL AND the dynamic import
-// pdf.js's "fake worker" fallback would do. Bundling the worker module and
-// pre-seeding globalThis.pdfjsWorker makes the fallback synchronous-safe, so
-// rendering works on the main thread wherever real workers are unavailable.
-import * as pdfjsWorker from "pdfjs-dist/build/pdf.worker.min.mjs";
-import pdfjsWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import {
+  extractStructuredContent,
+  highlightsFor,
+  renderAllPages,
+  type McpAppLike,
+  type RenderedPage,
+  type SignerDocument,
+} from "./document";
 import { styles } from "./styles";
 
-(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker;
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerSrc;
-
-export type McpAppLike = {
-  // Method syntax on purpose: its parameter is checked bivariantly, so the
-  // real App (whose setter takes typed tool-result params) still assigns here.
-  ontoolresult?(result: unknown): void;
-  callServerTool: (args: {
-    name: string;
-    arguments: Record<string, unknown>;
-  }) => Promise<unknown>;
-  openLink: (params: { url: string }) => Promise<unknown>;
-  sendMessage?: (params: {
-    role: "user";
-    content: { type: "text"; text: string }[];
-  }) => Promise<unknown>;
-};
-
-export type SignerDocument = {
-  doc_id: string;
-  filename: string;
-  status: "open" | "awaiting_signature" | "signed";
-  page_count: number;
-  stamp_page?: number | null;
-  // Exact stamp footprint [x0, y0, x1, y1] in PDF user space, resolved
-  // server-side so the highlight and the real stamp share one geometry.
-  stamp_rect?: number[] | null;
-  data_base64: string;
-};
+export { highlightsFor };
+export type { McpAppLike, SignerDocument, SignerStep } from "./document";
 
 type SignOutcome = {
   status?: string;
+  next_signer?: number | null;
   signed_by?: string;
   signed_at_utc?: string;
   message?: string;
@@ -66,81 +41,6 @@ type Phase =
   | "cancelled"
   | "error";
 
-// Same hardened CallToolResult parsing as the gmail apps (#183/#201): accept
-// a structured object only from `structuredContent` or a real MCP TextContent
-// block - never the raw envelope. Local copy pending the shared per-app
-// helpers consolidation (issue #170).
-function extractStructuredContent<T>(raw: unknown): T | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  if (obj.structuredContent && typeof obj.structuredContent === "object") {
-    return obj.structuredContent as T;
-  }
-  if (Array.isArray(obj.content)) {
-    for (const item of obj.content) {
-      if (!item || typeof item !== "object") continue;
-      const candidate = item as { type?: unknown; text?: unknown };
-      if (candidate.type !== "text" || typeof candidate.text !== "string") continue;
-      try {
-        const parsed = JSON.parse(candidate.text);
-        if (parsed && typeof parsed === "object") return parsed as T;
-      } catch { /* not JSON text content */ }
-    }
-  }
-  return null;
-}
-
-type RenderedPage = {
-  pageNo: number;
-  url: string;
-  cssWidth: number;
-  cssHeight: number;
-  scale: number;
-  pdfHeight: number;
-};
-
-const PAGE_TARGET_WIDTH = 640;
-
-async function renderAllPages(dataBase64: string): Promise<RenderedPage[]> {
-  const bytes = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
-  const doc = await pdfjsLib.getDocument({ data: bytes })
-    .promise;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const pages: RenderedPage[] = [];
-  for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
-    const page = await doc.getPage(pageNo);
-    const unscaled = page.getViewport({ scale: 1 });
-    const scale = PAGE_TARGET_WIDTH / unscaled.width;
-    const viewport = page.getViewport({ scale: scale * dpr });
-    const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      // Never silently skip a page: the user must review the FULL document
-      // before signing, so a page that cannot render fails the whole load.
-      throw new Error(`could not create a rendering context for page ${pageNo}`);
-    }
-    await page.render({
-      canvas: null,
-      canvasContext: ctx,
-      viewport,
-      // Draw form-field values (filled by pdf_edit) even when the PDF only
-      // carries /NeedAppearances instead of baked appearance streams.
-      annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS,
-    }).promise;
-    pages.push({
-      pageNo,
-      url: canvas.toDataURL("image/png"),
-      cssWidth: unscaled.width * scale,
-      cssHeight: unscaled.height * scale,
-      scale,
-      pdfHeight: unscaled.height,
-    });
-  }
-  return pages;
-}
-
 export function Signer({
   mcpApp,
   resultBuffer,
@@ -153,6 +53,9 @@ export function Signer({
   const [pages, setPages] = useState<RenderedPage[]>([]);
   const [typedName, setTypedName] = useState("");
   const [consent, setConsent] = useState(false);
+  const [address, setAddress] = useState("");
+  const [present, setPresent] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<SignOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadedDocId = useRef<string | null>(null);
@@ -218,7 +121,24 @@ export function Signer({
     };
   }, [mcpApp, resultBuffer, loadDocument]);
 
-  const canSign = typedName.trim().length > 0 && consent && phase === "review";
+  const steps = doc?.signers ?? [];
+  const current =
+    doc?.current_signer != null ? steps[doc.current_signer] ?? null : null;
+  const isWitness = current?.role === "witness";
+  const multi = steps.length > 1;
+  const signedCount = steps.filter((s) => s.status === "signed").length;
+  const canSign =
+    typedName.trim().length > 0 &&
+    consent &&
+    phase === "review" &&
+    (!isWitness || (present && address.trim().length > 0));
+
+  const resetInputs = () => {
+    setTypedName("");
+    setConsent(false);
+    setAddress("");
+    setPresent(false);
+  };
 
   const handleSign = async () => {
     if (!doc || !canSign) return;
@@ -231,6 +151,10 @@ export function Signer({
           doc_id: doc.doc_id,
           typed_name: typedName.trim(),
           consent,
+          ...(current ? { signer_index: current.index } : {}),
+          ...(isWitness
+            ? { witness_address: address.trim(), witness_present: present }
+            : {}),
         },
       });
       const result = extractStructuredContent<SignOutcome>(raw);
@@ -238,7 +162,17 @@ export function Signer({
         throw new Error("malformed pdf_signer.sign result");
       }
       setOutcome(result);
+      if (result.status === "step_signed") {
+        // Next signer's turn: reload so they review the document WITH the
+        // signatures given so far, then hand over the device.
+        resetInputs();
+        setNotice(result.message ?? "Signed. Next signer, please.");
+        loadedDocId.current = null;
+        await loadDocument(doc.doc_id);
+        return;
+      }
       if (result.status === "signed") {
+        setNotice(null);
         setPhase("signed");
         try {
           await mcpApp.sendMessage?.({
@@ -246,7 +180,9 @@ export function Signer({
             content: [
               {
                 type: "text",
-                text: `I signed ${doc.filename} as "${result.signed_by}". The document is sealed - please continue.`,
+                text: multi
+                  ? `All ${steps.length} signers signed ${doc.filename}. The document is sealed - please continue.`
+                  : `I signed ${doc.filename} as "${result.signed_by}". The document is sealed - please continue.`,
               },
             ],
           });
@@ -266,6 +202,14 @@ export function Signer({
 
   const handleCancel = async () => {
     if (!doc) return;
+    if (
+      signedCount > 0 &&
+      !window.confirm(
+        "Cancel the whole signing? Signatures already given here will be discarded."
+      )
+    ) {
+      return;
+    }
     try {
       const raw = await mcpApp.callServerTool({
         name: "pdf_signer.cancel",
@@ -305,7 +249,11 @@ export function Signer({
         ) : phase === "cancelled" ? (
           <span style={styles.cancelledBadge}>Signing cancelled</span>
         ) : (
-          <span style={styles.pendingBadge}>Awaiting your signature</span>
+          <span style={styles.pendingBadge} data-testid="pending-badge">
+            {multi && current
+              ? `Signer ${current.index + 1} of ${steps.length}: ${current.label}`
+              : "Awaiting your signature"}
+          </span>
         )}
       </header>
 
@@ -332,22 +280,22 @@ export function Signer({
               style={{ display: "block" }}
             />
             {phase !== "signed" &&
-              doc?.stamp_page === p.pageNo &&
-              doc.stamp_rect != null &&
-              doc.stamp_rect.length === 4 && (
+              highlightsFor(doc, p.pageNo).map((h) => (
                 <div
-                  data-testid="stamp-highlight"
+                  key={h.key}
+                  data-testid={h.active ? "stamp-highlight" : "stamp-pending"}
                   style={{
                     ...styles.highlight,
-                    left: doc.stamp_rect[0] * p.scale,
-                    top: (p.pdfHeight - doc.stamp_rect[3]) * p.scale,
-                    width: (doc.stamp_rect[2] - doc.stamp_rect[0]) * p.scale,
-                    height: (doc.stamp_rect[3] - doc.stamp_rect[1]) * p.scale,
+                    ...(h.active ? {} : styles.highlightPending),
+                    left: h.rect[0] * p.scale,
+                    top: (p.pdfHeight - h.rect[3]) * p.scale,
+                    width: (h.rect[2] - h.rect[0]) * p.scale,
+                    height: (h.rect[3] - h.rect[1]) * p.scale,
                   }}
                 >
-                  <span style={styles.highlightLabel}>Sign here</span>
+                  <span style={styles.highlightLabel}>{h.label}</span>
                 </div>
-              )}
+              ))}
           </div>
         ))}
       </div>
@@ -359,8 +307,15 @@ export function Signer({
               {error}
             </div>
           )}
+          {notice && (
+            <div style={styles.noticeBanner} role="status" data-testid="handover">
+              {notice}
+            </div>
+          )}
           <label style={styles.fieldLabel} htmlFor="sign-as">
-            Sign as (full legal name)
+            {multi && current
+              ? `${current.label}: sign as (your own full legal name)`
+              : "Sign as (full legal name)"}
           </label>
           <input
             id="sign-as"
@@ -371,6 +326,32 @@ export function Signer({
             style={styles.nameInput}
             disabled={phase === "signing"}
           />
+          {isWitness && (
+            <>
+              <label style={styles.fieldLabel} htmlFor="witness-address">
+                Witness address
+              </label>
+              <textarea
+                id="witness-address"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Your full address"
+                rows={2}
+                style={styles.nameInput}
+                disabled={phase === "signing"}
+              />
+              <label style={styles.consentRow}>
+                <input
+                  type="checkbox"
+                  data-testid="witness-present"
+                  checked={present}
+                  onChange={(e) => setPresent(e.target.checked)}
+                  disabled={phase === "signing"}
+                />
+                <span>{current?.witness_statement}</span>
+              </label>
+            </>
+          )}
           <label style={styles.consentRow}>
             <input
               type="checkbox"
@@ -399,14 +380,21 @@ export function Signer({
               }}
               disabled={!canSign}
             >
-              {phase === "signing" ? "Signing…" : "Sign document"}
+              {phase === "signing"
+                ? "Signing…"
+                : multi && current && current.index < steps.length - 1
+                  ? `Sign as ${current.label}`
+                  : "Sign document"}
             </button>
           </div>
         </footer>
       )}
       {phase === "cancelled" && (
         <footer style={styles.ceremony}>
-          <div>Signing cancelled - the document can be edited again.</div>
+          <div>
+            Signing cancelled - the document can be edited again
+            {signedCount > 0 ? " and signatures given here were discarded" : ""}.
+          </div>
         </footer>
       )}
       {phase === "signed" && outcome?.message && (

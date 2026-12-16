@@ -40,6 +40,18 @@ class PdfDocument(Base):
     source_ref: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Requested signature placement, recorded by pdf_request_signature.
     placement: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Ordered signing plan for the ceremony (role, label, placement, fields,
+    # and each signer's completed audit record). NULL on legacy rows, which
+    # fall back to ``placement`` as a single signer.
+    signers: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # How many signers have completed; the compare-and-set key for each
+    # ceremony step (status stays awaiting_signature between steps).
+    signers_completed: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Bytes as they were when the ceremony started; a cancelled or declined
+    # ceremony reverts to these, discarding partial signatures.
+    presign_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     # Append-only audit trail: signature ceremony events, aborts, seal record.
     audit: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

@@ -17,7 +17,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 class PdfDocStatus(StrEnum):
@@ -266,124 +266,6 @@ class PdfEditResult(BaseModel):
         default_factory=list, description="Field inventory after the edit"
     )
     page_images: list[PdfPageImage] = Field(default_factory=list)
-
-
-# ---------------------------------------------------------------------------
-# pdf_request_signature
-# ---------------------------------------------------------------------------
-
-
-class SignaturePlacement(BaseModel):
-    """Where the visible signature stamp goes.
-
-    Either ``field_name`` (an AcroForm signature field from pdf_open's
-    fields[]) or an explicit ``page``/``x``/``y`` anchor for flat PDFs -
-    exactly one of the two forms.
-    """
-
-    field_name: str | None = Field(
-        default=None,
-        description="Name of a signature-type AcroForm field to sign into",
-    )
-    page: int | None = Field(
-        default=None, ge=1, description="1-based page for flat-PDF placement"
-    )
-    x: float | None = Field(
-        default=None,
-        allow_inf_nan=False,
-        description="Left edge of the stamp, PDF user space",
-    )
-    y: float | None = Field(
-        default=None,
-        allow_inf_nan=False,
-        description="Baseline of the stamp, PDF user space (origin bottom-left)",
-    )
-
-    def is_field_based(self) -> bool:
-        return self.field_name is not None
-
-    @model_validator(mode="after")
-    def _exactly_one_form(self) -> SignaturePlacement:
-        coords = (self.page, self.x, self.y)
-        if self.field_name is not None:
-            if any(c is not None for c in coords):
-                raise ValueError(
-                    "placement takes either field_name or {page, x, y}, not both"
-                )
-        elif not all(c is not None for c in coords):
-            raise ValueError(
-                "placement needs either field_name (an AcroForm signature "
-                "field) or all of page, x, y (flat-PDF anchor, PDF user space)"
-            )
-        return self
-
-
-class PdfRequestSignatureInput(BaseModel):
-    user_id: str = ""
-    doc_id: str = Field(min_length=1)
-    placement: SignaturePlacement = Field(
-        description=(
-            "Where the signature stamp goes: a signature field's name, or "
-            "{page, x, y} in PDF user space for flat PDFs"
-        )
-    )
-
-
-class PdfRequestSignatureResult(BaseModel):
-    doc_id: str
-    status: Literal[
-        "awaiting_user_signature",
-        "signed",
-        "signing_declined",
-        "signing_unavailable",
-    ]
-    guidance: str = Field(
-        description="What happens next; relay this to the user verbatim"
-    )
-
-
-# ---------------------------------------------------------------------------
-# App-only tool payloads (pdf_signer.* - iframe only, never LLM-visible)
-# ---------------------------------------------------------------------------
-
-
-class PdfSignerDocument(BaseModel):
-    """Full document payload for the signing iframe's pdf.js viewer.
-
-    Contains the raw PDF bytes (base64) - returned ONLY by the app-only
-    ``pdf_signer.get_document`` tool, never by an LLM-visible one (FR-10).
-    """
-
-    doc_id: str
-    filename: str
-    status: PdfDocStatus
-    page_count: int
-    # Placement resolved server-side to the exact rectangle the stamp will
-    # occupy, so the iframe just scales it - stamp geometry has one owner
-    # (services/pdf_signing.py).
-    stamp_page: int | None = None
-    stamp_rect: list[float] | None = Field(
-        default=None,
-        description="Stamp footprint [x0, y0, x1, y1] in PDF user space",
-    )
-    data_base64: str
-
-
-class PdfSignResult(BaseModel):
-    """Outcome of the signing ceremony, rendered by the signing app."""
-
-    doc_id: str
-    status: Literal["signed", "declined"]
-    signed_by: str | None = None
-    signed_at_utc: str | None = None
-    message: str
-
-
-class PdfSignerCancelResult(BaseModel):
-    """User cancelled from the signing UI; the document is editable again."""
-
-    doc_id: str
-    status: Literal["open"]
 
 
 # ---------------------------------------------------------------------------

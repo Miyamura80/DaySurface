@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import tempfile
 from contextlib import contextmanager
+from typing import Any
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
@@ -21,14 +22,10 @@ from sqlalchemy.pool import StaticPool
 
 from common import global_config
 from db.base import Base
-from models.pdf_forms import (
-    GmailAttachmentSource,
-    PdfOpenInput,
-    PdfRequestSignatureInput,
-    SignaturePlacement,
-)
+from models.pdf_forms import GmailAttachmentSource, PdfOpenInput
+from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
+from services import pdf_ceremony, pdf_forms_svc
 from services import pdf_documents_repo as repo
-from services import pdf_forms_svc, pdf_signing
 from services.pdf_ports import ResolvedPdfSource
 from tests.pdf_fixtures import make_acroform_pdf
 from tests.test_template import TestTemplate
@@ -113,7 +110,7 @@ class PdfSigningTestBase(PdfServiceTestBase):
         return opened.doc_id
 
     def _sign(self, doc_id: str, **overrides):
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "doc_id": doc_id,
             "user_id": "u1",
             "typed_name": "Eito Miyamura",
@@ -122,4 +119,4 @@ class PdfSigningTestBase(PdfServiceTestBase):
             "confirmed_via_elicitation": True,
         }
         kwargs.update(overrides)
-        return pdf_signing.perform_signing(**kwargs)
+        return pdf_ceremony.sign_step(**kwargs)

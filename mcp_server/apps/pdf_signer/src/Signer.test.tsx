@@ -16,7 +16,7 @@ vi.mock("pdfjs-dist", () => ({
 }));
 vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "" }));
 
-import { Signer, type McpAppLike } from "./Signer";
+import { highlightsFor, Signer, type McpAppLike, type SignerDocument } from "./Signer";
 
 const DOC = {
   doc_id: "brave-doc",
@@ -197,5 +197,104 @@ describe("Signer ceremony", () => {
       expect(screen.getByTestId("signed-badge")).toBeInTheDocument()
     );
     expect(screen.queryByLabelText(/Sign as/)).not.toBeInTheDocument();
+  });
+});
+
+const STEP = (index: number, role: "director" | "witness", status: string, extra = {}) => ({
+  index,
+  role,
+  label: role === "director" ? "Director" : "Witness",
+  status,
+  stamp_page: 1,
+  stamp_rect: role === "director" ? [74, 304, 274, 336] : [322, 296, 522, 336],
+  ...extra,
+});
+
+const CERT_STEP0 = {
+  ...DOC,
+  filename: "cert.pdf",
+  current_signer: 0,
+  signers: [STEP(0, "director", "awaiting"), STEP(1, "witness", "pending")],
+};
+const CERT_STEP1 = {
+  ...CERT_STEP0,
+  current_signer: 1,
+  signers: [
+    STEP(0, "director", "signed", { signed_by: "Eito Miyamura" }),
+    STEP(1, "witness", "awaiting", {
+      witness_statement: "I confirm I was physically present when Eito Miyamura signed.",
+    }),
+  ],
+};
+
+describe("Director then witness ceremony", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("hands over to the witness, who must confirm presence and give an address", async () => {
+    const docs = [CERT_STEP0, CERT_STEP1];
+    const signs = [
+      { doc_id: DOC.doc_id, status: "step_signed", signed_by: "Eito Miyamura",
+        next_signer: 1, message: "Signed by Eito Miyamura. Next: Witness." },
+      { doc_id: DOC.doc_id, status: "signed", signed_by: "Jane Witness",
+        message: "Signed by Jane Witness." },
+    ];
+    const app = makeApp();
+    app.callServerTool = vi.fn(async (args) => {
+      app.calls.push(args);
+      if (args.name === "pdf_signer.get_document") return { structuredContent: docs.shift() };
+      return { structuredContent: signs.shift() };
+    });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2: Director")
+    );
+    expect(screen.queryByLabelText("Witness address")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+      target: { value: "Eito Miyamura" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2: Witness")
+    );
+    expect(screen.getByTestId("handover")).toHaveTextContent("Next: Witness");
+    // Inputs were cleared for the witness - the director's name must not carry over.
+    expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
+    fireEvent.change(screen.getByLabelText(/Witness: sign as/), {
+      target: { value: "Jane Witness" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    const signBtn = screen.getByRole("button", { name: "Sign document" });
+    expect(signBtn).toBeDisabled(); // presence + address still missing
+    fireEvent.change(screen.getByLabelText("Witness address"), {
+      target: { value: "1 Example Street, London" },
+    });
+    fireEvent.click(screen.getByText(/physically present when Eito Miyamura signed/));
+    expect(signBtn).toBeEnabled();
+    fireEvent.click(signBtn);
+    await waitFor(() => expect(screen.getByTestId("signed-badge")).toBeInTheDocument());
+
+    const signCalls = app.calls.filter((c) => c.name === "pdf_signer.sign");
+    expect(signCalls[0].arguments).toEqual({
+      doc_id: DOC.doc_id, typed_name: "Eito Miyamura", consent: true, signer_index: 0,
+    });
+    expect(signCalls[1].arguments).toEqual({
+      doc_id: DOC.doc_id, typed_name: "Jane Witness", consent: true, signer_index: 1,
+      witness_address: "1 Example Street, London", witness_present: true,
+    });
+  });
+
+  it("outlines the current signer and dims later ones", () => {
+    const hs = highlightsFor(CERT_STEP0 as SignerDocument, 1);
+    expect(hs.map((h) => [h.label, h.active])).toEqual([
+      ["Sign here (Director)", true],
+      ["Witness signs later", false],
+    ]);
+    expect(highlightsFor(CERT_STEP1 as SignerDocument, 1)).toHaveLength(1);
+    expect(highlightsFor(DOC as SignerDocument, 1)[0].label).toBe("Sign here");
   });
 });

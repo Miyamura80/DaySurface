@@ -113,7 +113,7 @@
   },
   {
     "name": "pdf_request_signature",
-    "description": "Hand a filled PDF document over to the user for signing. Locks the document (no further edits) and opens the signing ceremony: the user reviews the document and types their full legal name themselves - signing can never be performed by the assistant. placement says where the signature stamp goes: a signature field's name from pdf_open's fields[], or {page, x, y} in PDF user-space coordinates (origin bottom-left, points) for flat PDFs. Call pdf_export afterwards to deliver the signed file."
+    "description": "Hand a filled PDF document over for signing. Locks the document (no further edits) and opens the signing ceremony: each signer reviews the document and types their own full legal name - signing can never be performed by the assistant. One signer: pass placement (a signature field's name from pdf_open's fields[], or {page, x, y} in PDF user space, origin bottom-left, points). Several signers or a witness: pass signers, in order, e.g. [{role:'director', placement}, {role:'witness', placement, fields:{name_field, address_field}}]; they sign one after another on the same device, a witness also gives their name and address and confirms they were physically present. The document is sealed once, after the last signer. Call pdf_export afterwards to deliver the signed file."
   },
   {
     "name": "sign_out",

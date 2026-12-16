@@ -6,8 +6,9 @@ structured result into ``ImageContent`` blocks (same pattern as
 (CLI/API) keep the base64 in the structured result.
 
 ``pdf_request_signature``: attaches the pdf_signer MCP App when the host can
-render iframes. On hosts without apps but with elicitation, falls back to a
-host-native typed-name prompt (US-008) - the elicitation dialog is rendered
+render iframes. On hosts without apps but with elicitation, falls back to
+host-native typed-name prompts (US-008), one per signer in order (a witness
+also gives an address and confirms presence) - the elicitation dialog is rendered
 by the host outside any iframe, so the model cannot answer it; the accepted
 response runs the same server-side stamp+audit+seal path with
 ``channel: "elicitation"`` recorded. With neither capability the request is
@@ -25,15 +26,23 @@ from pydantic import BaseModel, Field
 from mcp_server.enhancers import enhance
 from mcp_server.enhancers.base import EnhancedTool
 from models.pdf_forms import (
+    PdfDocStatus,
     PdfEditInput,
     PdfEditResult,
     PdfOpenInput,
     PdfOpenResult,
-    PdfRequestSignatureInput,
-    PdfRequestSignatureResult,
+)
+from models.pdf_signing import PdfRequestSignatureInput, PdfRequestSignatureResult
+from services.pdf_ceremony import (
+    PdfSignerStepError,
+    abort_signing,
+    plan_of,
+    progress,
+    sign_step,
+    witness_statement_for,
 )
 from services.pdf_documents_repo import load_document
-from services.pdf_signing import abort_signing, perform_signing
+from services.pdf_signing import PdfSigningInputError
 
 SIGNER_APP_URI = "ui://daysurface/pdf_signer"
 
@@ -78,6 +87,147 @@ class _ElicitedSignature(BaseModel):
     )
 
 
+class _ElicitedWitnessSignature(_ElicitedSignature):
+    """Witness step: also their address and the presence confirmation."""
+
+    address: str = Field(description="Your full address (as the witness)")
+    present: bool = Field(
+        description="I confirm I was physically present when the signer signed"
+    )
+
+
+_UNAVAILABLE_ELICIT = (
+    "This client advertised elicitation but failed to show the signing "
+    "prompt, so signing is unavailable here. The document is editable again "
+    "(any signatures from this attempt were discarded); the filled PDF can "
+    "be exported with pdf_export and signed elsewhere."
+)
+
+
+def _step_message(doc, plan: list[dict], index: int) -> str:
+    entry = plan[index]
+    if len(plan) == 1:
+        return (
+            f"'{doc.filename}' is ready to sign. Type your full legal name to "
+            "sign it - this applies your electronic signature and seals the "
+            "document."
+        )
+    head = (
+        f"'{doc.filename}' - signer {index + 1} of {len(plan)}: "
+        f"{entry['label']}. Hand the device to the {entry['label'].lower()}; "
+        "only they may fill this in, in their own name."
+    )
+    if entry["role"] == "witness":
+        statement = witness_statement_for(plan, index)
+        return f'{head} Before signing, the witness confirms: "{statement}"'
+    return head
+
+
+async def _elicit_ceremony(
+    tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult],
+) -> PdfRequestSignatureResult:
+    """Run every remaining signer through a host-native dialog, in order.
+
+    Any decline, withheld consent or host error cancels the ceremony (and
+    discards signatures already given in it), so a half-signed document is
+    never left behind.
+    """
+    doc_id = tool.input.doc_id
+    user_id = tool.input.user_id
+
+    def _abort(reason: str) -> None:
+        abort_signing(
+            doc_id=doc_id,
+            user_id=user_id,
+            reason=reason,
+            channel="elicitation",
+            back_to_open=True,
+        )
+
+    while True:
+        doc = load_document(doc_id, user_id)
+        plan = plan_of(doc)
+        index = doc.signers_completed or 0
+        witness = plan[index]["role"] == "witness"
+        schema = _ElicitedWitnessSignature if witness else _ElicitedSignature
+        try:
+            elicited = await tool.elicit(
+                message=_step_message(doc, plan, index), schema=schema
+            )
+        except MCPError:
+            # Declared-but-broken host (see pdf_signer.sign for the Goose
+            # variant). Letting this propagate would trip the enhancer's
+            # headless fallback, whose idempotent awaiting branch returns
+            # "awaiting" forever - leaving the document locked with no
+            # signing surface. Roll back instead.
+            _abort("elicitation_failed")
+            return PdfRequestSignatureResult(
+                doc_id=doc_id,
+                status="signing_unavailable",
+                guidance=_UNAVAILABLE_ELICIT,
+            )
+        # The result union isn't parameterized by the schema, so re-validate
+        # the accepted payload into the schema model at this boundary.
+        answer = (
+            schema.model_validate(elicited.data)
+            if isinstance(elicited, AcceptedElicitation)
+            else None
+        )
+        if answer is None or not answer.consent or not answer.full_name.strip():
+            _abort("elicitation_declined")
+            return PdfRequestSignatureResult(
+                doc_id=doc_id,
+                status="signing_declined",
+                guidance=(
+                    "Signing was declined, so the ceremony was cancelled and "
+                    "any signatures already given in it were discarded. The "
+                    "document is editable again; ask the user what they'd "
+                    "like to change."
+                ),
+            )
+        try:
+            # Blocking work (pypdf clone + stamp + RSA seal) off the loop.
+            signed_doc, audit = await asyncio.to_thread(
+                sign_step,
+                doc_id=doc_id,
+                user_id=user_id,
+                typed_name=answer.full_name,
+                consent=answer.consent,
+                channel="elicitation",
+                confirmed_via_elicitation=True,
+                signer_index=index,
+                witness_address=getattr(answer, "address", None),
+                witness_present=getattr(answer, "present", False),
+            )
+        except (PdfSignerStepError, PdfSigningInputError) as exc:
+            _abort("elicitation_invalid_step")
+            return PdfRequestSignatureResult(
+                doc_id=doc_id,
+                status="signing_declined",
+                guidance=(
+                    f"The signing step was rejected: {exc} The ceremony was "
+                    "cancelled and the document is editable again; call "
+                    "pdf_request_signature to start over."
+                ),
+            )
+        if signed_doc.status == PdfDocStatus.SIGNED:
+            final = plan_of(signed_doc)
+            return PdfRequestSignatureResult(
+                doc_id=signed_doc.doc_id,
+                status="signed",
+                guidance=(
+                    f"Signed by {audit['typed_name']} on "
+                    f"{audit['signed_at_utc']} and sealed. The document is "
+                    "now immutable; use pdf_export to deliver it."
+                    if len(final) == 1
+                    else f"All {len(final)} signers have signed and the "
+                    "document is sealed. It is now immutable; use pdf_export "
+                    "to deliver it."
+                ),
+                signers=progress(final, len(final)),
+            )
+
+
 @enhance("pdf_request_signature", fallback="headless", app_uri=SIGNER_APP_URI)
 async def pdf_request_signature_enhanced(
     tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult],
@@ -88,95 +238,18 @@ async def pdf_request_signature_enhanced(
     if tool.can_show_app:
         tool.send_app(SIGNER_APP_URI)
         return result
-    doc_id = tool.input.doc_id
-    user_id = tool.input.user_id
     if tool.can_elicit:
-        doc = load_document(doc_id, user_id)
-        try:
-            elicited = await tool.elicit(
-                message=(
-                    f"'{doc.filename}' is ready to sign. Type your full legal "
-                    "name to sign it - this applies your electronic signature "
-                    "and seals the document."
-                ),
-                schema=_ElicitedSignature,
-            )
-        except MCPError:
-            # Declared-but-broken host (see pdf_signer.sign for the Goose
-            # variant). Letting this propagate would trip the enhancer's
-            # headless fallback, whose idempotent awaiting branch returns
-            # "awaiting" forever - leaving the document locked with no
-            # signing surface. Roll back instead.
-            abort_signing(
-                doc_id=doc_id,
-                user_id=user_id,
-                reason="elicitation_failed",
-                channel="elicitation",
-                back_to_open=True,
-            )
-            return PdfRequestSignatureResult(
-                doc_id=doc_id,
-                status="signing_unavailable",
-                guidance=(
-                    "This client advertised elicitation but failed to show "
-                    "the signing prompt, so signing is unavailable here. The "
-                    "document is editable again; the filled PDF can be "
-                    "exported with pdf_export and signed elsewhere."
-                ),
-            )
-        # The result union isn't parameterized by the schema, so re-validate
-        # the accepted payload into the schema model at this boundary.
-        signature = (
-            _ElicitedSignature.model_validate(elicited.data)
-            if isinstance(elicited, AcceptedElicitation)
-            else None
-        )
-        if signature is not None and signature.consent and signature.full_name.strip():
-            # Blocking work (pypdf clone + RSA seal) off the event loop.
-            signed_doc, audit = await asyncio.to_thread(
-                perform_signing,
-                doc_id=doc_id,
-                user_id=user_id,
-                typed_name=signature.full_name,
-                consent=signature.consent,
-                channel="elicitation",
-                confirmed_via_elicitation=True,
-            )
-            return PdfRequestSignatureResult(
-                doc_id=signed_doc.doc_id,
-                status="signed",
-                guidance=(
-                    f"Signed by {audit['typed_name']} on "
-                    f"{audit['signed_at_utc']} and sealed. The document is "
-                    "now immutable; use pdf_export to deliver it."
-                ),
-            )
-        # Declined/cancelled (or consent withheld): back to editable.
-        abort_signing(
-            doc_id=doc_id,
-            user_id=user_id,
-            reason="elicitation_declined",
-            channel="elicitation",
-            back_to_open=True,
-        )
-        return PdfRequestSignatureResult(
-            doc_id=doc_id,
-            status="signing_declined",
-            guidance=(
-                "The user declined to sign. The document is editable again; "
-                "ask them what they'd like to change."
-            ),
-        )
+        return await _elicit_ceremony(tool)
     # Neither apps nor elicitation: don't leave the document locked.
     abort_signing(
-        doc_id=doc_id,
-        user_id=user_id,
+        doc_id=tool.input.doc_id,
+        user_id=tool.input.user_id,
         reason="no_signing_channel_available",
         channel="none",
         back_to_open=True,
     )
     return PdfRequestSignatureResult(
-        doc_id=doc_id,
+        doc_id=tool.input.doc_id,
         status="signing_unavailable",
         guidance=(
             "This client supports neither MCP Apps nor elicitation, so there "

@@ -13,7 +13,7 @@ from mcp_server._tool_errors import model_facing_message
 from mcp_server._tool_factory import make_tool
 from mcp_server.enhancers.base import client_can_elicit
 from mcp_server.server import _DaySurfaceMCPServer
-from models.pdf_forms import SignaturePlacement
+from models.pdf_signing import SignaturePlacement
 from services import InvalidArgument, ModelFacingError, ServiceEntry
 from services._gmail_history import HistoryGoneError
 from services._gmail_retry import GmailRateLimitedError

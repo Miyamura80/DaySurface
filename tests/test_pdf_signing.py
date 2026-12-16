@@ -10,9 +10,9 @@ import io
 import pytest
 from pydantic import ValidationError
 
-from models.pdf_forms import SignaturePlacement
+from models.pdf_signing import SignaturePlacement
+from services import pdf_ceremony, pdf_signing
 from services import pdf_documents_repo as repo
-from services import pdf_signing
 from services.pdf_forms_svc import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
@@ -224,7 +224,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_abort_back_to_open(self):
         doc_id = self._open_awaiting()
-        doc = pdf_signing.abort_signing(
+        doc = pdf_ceremony.abort_signing(
             doc_id=doc_id,
             user_id="u1",
             reason="user_cancelled_in_app",
@@ -236,7 +236,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_abort_stays_awaiting(self):
         doc_id = self._open_awaiting()
-        doc = pdf_signing.abort_signing(
+        doc = pdf_ceremony.abort_signing(
             doc_id=doc_id,
             user_id="u1",
             reason="host_confirmation_declined",

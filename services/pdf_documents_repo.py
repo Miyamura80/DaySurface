@@ -12,6 +12,7 @@ tasks/prd-pdf-forms-digital-signatures.md.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -82,6 +83,36 @@ class PdfInvalidTransitionError(PdfDocumentError):
         )
 
 
+class PdfCeremonyStepConflictError(PdfDocumentError):
+    """A ceremony step was submitted for a step that is no longer current."""
+
+    def __init__(self, *, doc_id: str, expected: int, actual: int) -> None:
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            f"Document {doc_id!r}: signing step {expected + 1} is no longer the "
+            f"current step ({actual} signer(s) have completed). Reload the "
+            "document in the signing UI and continue from the current signer."
+        )
+
+
+@dataclass(frozen=True)
+class CeremonyUpdate:
+    """Multi-signer column changes for :func:`update_document`.
+
+    Fields left at their defaults are not written. ``_UNSET`` (not None) is
+    the "leave alone" marker for the nullable columns, so None can clear them.
+    """
+
+    signers: list[dict[str, Any]] | None = _UNSET
+    signers_completed: int | None = None
+    presign_bytes: bytes | None = _UNSET
+    expect_signers_completed: int | None = None
+    # Required status for the write (checked and CAS-filtered): a ceremony
+    # step must not land on a document a concurrent cancel just reopened.
+    expect_status: PdfDocStatus | None = None
+
+
 def _check_size(data: bytes) -> None:
     max_bytes = global_config.pdf_forms.max_document_bytes
     if len(data) > max_bytes:
@@ -132,6 +163,55 @@ def load_document(doc_id: str, user_id: str) -> PdfDocument:
     return doc
 
 
+def _ceremony_values(ceremony: CeremonyUpdate) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    if ceremony.signers is not _UNSET:
+        values["signers"] = ceremony.signers
+    if ceremony.signers_completed is not None:
+        values["signers_completed"] = ceremony.signers_completed
+    if ceremony.presign_bytes is not _UNSET:
+        values["presign_bytes"] = ceremony.presign_bytes
+    return values
+
+
+def _ceremony_cas(query, doc: PdfDocument, ceremony: CeremonyUpdate | None):
+    """Check and filter on the ceremony's expected status / step counter."""
+    if ceremony is None:
+        return query
+    if ceremony.expect_status is not None:
+        if doc.status != ceremony.expect_status:
+            raise PdfInvalidTransitionError(
+                doc_id=doc.doc_id,
+                current=doc.status,
+                requested=ceremony.expect_status.value,
+            )
+        query = query.filter(PdfDocument.status == ceremony.expect_status.value)
+    expected = ceremony.expect_signers_completed
+    if expected is not None:
+        if doc.signers_completed != expected:
+            raise PdfCeremonyStepConflictError(
+                doc_id=doc.doc_id, expected=expected, actual=doc.signers_completed
+            )
+        query = query.filter(PdfDocument.signers_completed == expected)
+    return query
+
+
+def _lost_race_error(
+    fresh: PdfDocument, new_status: PdfDocStatus | None, ceremony: CeremonyUpdate | None
+) -> PdfDocumentError:
+    """The error for a CAS write that matched no row (a concurrent writer won)."""
+    expected = ceremony.expect_signers_completed if ceremony else None
+    if expected is not None and fresh.signers_completed != expected:
+        return PdfCeremonyStepConflictError(
+            doc_id=fresh.doc_id, expected=expected, actual=fresh.signers_completed
+        )
+    return PdfInvalidTransitionError(
+        doc_id=fresh.doc_id,
+        current=fresh.status,
+        requested=new_status.value if new_status is not None else "?",
+    )
+
+
 def _build_update_values(
     doc: PdfDocument,
     *,
@@ -140,6 +220,7 @@ def _build_update_values(
     new_status: PdfDocStatus | None,
     placement: dict[str, Any] | None,
     audit_event: dict[str, Any] | None,
+    ceremony: CeremonyUpdate | None = None,
 ) -> dict[Any, Any]:
     """Validate the requested changes against ``doc`` and build the UPDATE values.
 
@@ -165,6 +246,8 @@ def _build_update_values(
         values["page_count"] = page_count
     if placement is not _UNSET:
         values["placement"] = placement
+    if ceremony is not None:
+        values.update(_ceremony_values(ceremony))
     if audit_event is not None:
         stamped = {"at": datetime.now(UTC).isoformat(), **audit_event}
         # JSON columns don't track in-place mutation; reassign a new list.
@@ -182,6 +265,7 @@ def update_document(
     placement: dict[str, Any] | None = _UNSET,
     audit_event: dict[str, Any] | None = None,
     audit_only_if_status: PdfDocStatus | None = None,
+    ceremony: CeremonyUpdate | None = None,
 ) -> PdfDocument:
     """Apply bytes / status / placement / audit changes in one transaction.
 
@@ -193,6 +277,11 @@ def update_document(
     the row's status differs (e.g. a rejected ceremony submission racing a
     successful seal), nothing is written and the current row is returned -
     keeping the audit chronology of terminal documents clean.
+
+    ``ceremony`` carries the multi-signer columns. Its
+    ``expect_signers_completed`` makes the write compare-and-set on the step
+    counter: between steps the status stays ``awaiting_signature``, so the
+    status CAS alone cannot stop two submissions signing the same step.
 
     Concurrency: status transitions are compare-and-set - the UPDATE is
     conditioned on the status observed in this transaction, so two racing
@@ -222,6 +311,7 @@ def update_document(
             new_status=new_status,
             placement=placement,
             audit_event=audit_event,
+            ceremony=ceremony,
         )
         query = session.query(PdfDocument).filter(
             PdfDocument.doc_id == doc_id, PdfDocument.user_id == user_id
@@ -229,6 +319,7 @@ def update_document(
         if new_status is not None or audit_only_if_status is not None:
             # CAS: only the writer that still sees the observed status wins.
             query = query.filter(PdfDocument.status == observed_status)
+        query = _ceremony_cas(query, doc, ceremony)
         updated = query.update(values, synchronize_session=False)
         if updated == 0:
             session.rollback()
@@ -243,11 +334,7 @@ def update_document(
                 raise PdfDocumentNotFoundError(doc_id)
             if audit_only_if_status is not None and "status" not in values:
                 return fresh
-            raise PdfInvalidTransitionError(
-                doc_id=doc_id,
-                current=fresh.status,
-                requested=new_status.value if new_status is not None else "?",
-            )
+            raise _lost_race_error(fresh, new_status, ceremony)
         session.commit()
         session.refresh(doc)
     return doc

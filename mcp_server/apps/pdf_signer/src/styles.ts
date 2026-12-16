@@ -75,6 +75,18 @@ export const styles: Record<string, React.CSSProperties> = {
     borderRadius: 4,
     pointerEvents: "none",
   },
+  highlightPending: {
+    border: "1px dashed #9ca3af",
+    background: "rgba(156, 163, 175, 0.08)",
+  },
+  noticeBanner: {
+    background: "#ecfdf5",
+    border: "1px solid #a7f3d0",
+    color: "#065f46",
+    borderRadius: 6,
+    padding: "8px 10px",
+    fontSize: 13,
+  },
   highlightLabel: {
     position: "absolute",
     top: -20,

@@ -24,12 +24,23 @@ from models.pdf_forms import (
     PdfExportResult,
     PdfOpenInput,
     PdfOpenResult,
+)
+from models.pdf_signing import (
     PdfRequestSignatureInput,
     PdfRequestSignatureResult,
     SignaturePlacement,
+    SignerSpec,
 )
 from services import ModelFacingError, service
+from services.pdf_ceremony import (
+    PdfSignatureRequestError,
+    build_plan,
+    plan_of,
+    progress,
+    stamp_rect_for,
+)
 from services.pdf_documents_repo import (
+    CeremonyUpdate,
     PdfInvalidTransitionError,
     create_document,
     load_document,
@@ -40,6 +51,9 @@ from services.pdf_edit_engine import apply_ops
 from services.pdf_inspect import inspect_pdf
 from services.pdf_ports import deliver_to_destination, resolve_source
 from services.pdf_render import render_pages
+from services.pdf_signing import rects_overlap
+
+__all__ = ["PdfSignatureRequestError"]  # re-exported: historical import path
 
 
 class PdfEditSignedSourceError(ModelFacingError):
@@ -189,10 +203,6 @@ def pdf_edit(input: PdfEditInput) -> PdfEditResult:
     )
 
 
-class PdfSignatureRequestError(ModelFacingError):
-    """Raised when a signature request is invalid for the document."""
-
-
 _AWAITING_GUIDANCE = (
     "The document is now locked for signing. Only the user can sign: they "
     "must review the document and type their full legal name in the signing "
@@ -202,14 +212,34 @@ _AWAITING_GUIDANCE = (
 )
 
 
-def _validate_placement(placement: SignaturePlacement, data: bytes):
-    """Document-dependent placement checks; returns the inspection.
+def _ceremony_guidance(plan: list[dict], completed: int) -> str:
+    """What the model relays to the user while a ceremony is in progress."""
+    if len(plan) == 1:
+        return _AWAITING_GUIDANCE
+    order = ", ".join(f"{i + 1}. {e['label']}" for i, e in enumerate(plan))
+    text = (
+        f"The document is locked for a {len(plan)}-person signing ceremony "
+        f"({order}). The signers sign one after another on this device, each "
+        "typing their own full name - you cannot sign for anyone or complete "
+        "any step. The document stays locked until the last signer finishes."
+    )
+    if any(e["role"] == "witness" for e in plan):
+        text += (
+            " A witness must be physically present when the person they "
+            "attest signs, and gives their own name and address."
+        )
+    if completed:
+        text += f" {completed} of {len(plan)} have signed so far."
+    return text
+
+
+def _validate_placement(placement: SignaturePlacement, inspection) -> None:
+    """Document-dependent placement checks.
 
     The shape half (field_name XOR complete page/x/y) is enforced by
     ``SignaturePlacement``'s own model validator; only the checks that need
     the actual document live here.
     """
-    inspection = inspect_pdf(data, include_text_layout=False)
     if placement.is_field_based():
         field = next(
             (f for f in inspection.fields if f.name == placement.field_name), None
@@ -237,19 +267,88 @@ def _validate_placement(placement: SignaturePlacement, data: bytes):
                 f"placement ({placement.x}, {placement.y}) is outside page "
                 f"{placement.page}'s bounds ({size.width} x {size.height} pt)."
             )
-    return inspection
+
+
+def _validate_signer_fields(specs: list[SignerSpec], inspection) -> None:
+    """name_field/address_field must be distinct, writable text fields."""
+    by_name = {f.name: f for f in inspection.fields}
+    used: set[str] = set()
+    for i, spec in enumerate(specs):
+        for kind in ("name_field", "address_field"):
+            name = getattr(spec.fields, kind) if spec.fields else None
+            if name is None:
+                continue
+            field = by_name.get(name)
+            if field is None or field.field_type != "text" or field.read_only:
+                raise PdfSignatureRequestError(
+                    f"signers[{i}].fields.{kind}: {name!r} is not a writable "
+                    "text field in this document."
+                )
+            if name in used:
+                raise PdfSignatureRequestError(
+                    f"signers[{i}].fields.{kind}: {name!r} is already used by "
+                    "another signer."
+                )
+            used.add(name)
+
+
+def _validate_plan(specs: list[SignerSpec], data: bytes):
+    """Every check that needs the document, done before anything locks.
+
+    Returns the inspection. Rejects witnesses with nobody to attest,
+    shared signature fields, overlapping stamps and bad name/address fields.
+    """
+    inspection = inspect_pdf(data, include_text_layout=False)
+    for i, spec in enumerate(specs):
+        _validate_placement(spec.placement, inspection)
+        if spec.role == "witness" and not any(s.role != "witness" for s in specs[:i]):
+            raise PdfSignatureRequestError(
+                f"signers[{i}] is a witness but no signer before it is not a "
+                "witness: a witness attests the signature of an earlier "
+                "signer (e.g. the director), so list that signer first."
+            )
+    fields = [s.placement.field_name for s in specs if s.placement.field_name]
+    if len(fields) != len(set(fields)):
+        raise PdfSignatureRequestError(
+            "Two signers share a signature field; each needs their own."
+        )
+    _validate_signer_fields(specs, inspection)
+    plan = build_plan(specs)
+    rects = [stamp_rect_for(data, entry) for entry in plan]
+    for i, (page_i, rect_i) in enumerate(rects):
+        for j in range(i):
+            page_j, rect_j = rects[j]
+            if page_i == page_j and rects_overlap(rect_i, rect_j):
+                raise PdfSignatureRequestError(
+                    f"signers[{i}] and signers[{j}] stamps would overlap on page "
+                    f"{page_i}; place them further apart."
+                )
+    return inspection, plan
+
+
+def _awaiting_result(doc_id: str, plan: list[dict], completed: int, guidance: str):
+    return PdfRequestSignatureResult(
+        doc_id=doc_id,
+        status="awaiting_user_signature",
+        guidance=guidance,
+        signers=progress(plan, completed),
+    )
 
 
 @service(
     name="pdf_request_signature",
     description=(
-        "Hand a filled PDF document over to the user for signing. Locks the "
-        "document (no further edits) and opens the signing ceremony: the user "
-        "reviews the document and types their full legal name themselves - "
-        "signing can never be performed by the assistant. placement says "
-        "where the signature stamp goes: a signature field's name from "
-        "pdf_open's fields[], or {page, x, y} in PDF user-space coordinates "
-        "(origin bottom-left, points) for flat PDFs. Call pdf_export "
+        "Hand a filled PDF document over for signing. Locks the document (no "
+        "further edits) and opens the signing ceremony: each signer reviews "
+        "the document and types their own full legal name - signing can never "
+        "be performed by the assistant. One signer: pass placement (a "
+        "signature field's name from pdf_open's fields[], or {page, x, y} in "
+        "PDF user space, origin bottom-left, points). Several signers or a "
+        "witness: pass signers, in order, e.g. [{role:'director', placement}, "
+        "{role:'witness', placement, fields:{name_field, address_field}}]; "
+        "they sign one after another on the same device, a witness also gives "
+        "their name and address and confirms they were physically present. "
+        "The document is sealed once, after the last signer. Call pdf_export "
         "afterwards to deliver the signed file."
     ),
     input_model=PdfRequestSignatureInput,
@@ -265,15 +364,17 @@ def pdf_request_signature(
             f"Document {input.doc_id!r} is already signed; re-signing is not supported."
         )
     if doc.status == PdfDocStatus.AWAITING_SIGNATURE:
-        # Idempotent re-request: keep the recorded placement, re-emit guidance
-        # (and, via the enhancer, re-open the signing app).
-        return PdfRequestSignatureResult(
-            doc_id=input.doc_id,
-            status="awaiting_user_signature",
-            guidance=_AWAITING_GUIDANCE,
+        # Idempotent re-request: keep the recorded plan, re-emit guidance
+        # (and, via the enhancer, re-open the signing surface at the
+        # current signer).
+        plan = plan_of(doc)
+        completed = doc.signers_completed or 0
+        return _awaiting_result(
+            input.doc_id, plan, completed, _ceremony_guidance(plan, completed)
         )
-    inspection = _validate_placement(input.placement, doc.current_bytes)
-    guidance = _AWAITING_GUIDANCE
+    specs = input.signer_plan()
+    inspection, plan = _validate_plan(specs, doc.current_bytes)
+    guidance = _ceremony_guidance(plan, 0)
     if inspection.existing_signatures:
         # A pypdf rewrite at signing time invalidates third-party signatures;
         # the user must hear that BEFORE they sign, not discover it after.
@@ -288,27 +389,30 @@ def pdf_request_signature(
             input.doc_id,
             input.user_id,
             new_status=PdfDocStatus.AWAITING_SIGNATURE,
-            placement=input.placement.model_dump(),
+            placement=specs[0].placement.model_dump(),
             audit_event={
                 "event": "signature_requested",
-                "placement": input.placement.model_dump(),
+                "placement": specs[0].placement.model_dump(),
+                "signers": [{"role": e["role"], "label": e["label"]} for e in plan],
                 "invalidates_existing_signatures": inspection.existing_signatures,
             },
+            ceremony=CeremonyUpdate(
+                signers=plan, signers_completed=0, presign_bytes=doc.current_bytes
+            ),
         )
     except PdfInvalidTransitionError:
         # Concurrent request won the open -> awaiting race (the repo's row
-        # lock makes the transition atomic). Its placement stands; behave
+        # lock makes the transition atomic). Its plan stands; behave
         # exactly like the idempotent re-request branch above.
-        return PdfRequestSignatureResult(
-            doc_id=input.doc_id,
-            status="awaiting_user_signature",
-            guidance=_AWAITING_GUIDANCE,
+        fresh = load_document(input.doc_id, input.user_id)
+        fresh_plan = plan_of(fresh)
+        return _awaiting_result(
+            input.doc_id,
+            fresh_plan,
+            fresh.signers_completed or 0,
+            _ceremony_guidance(fresh_plan, fresh.signers_completed or 0),
         )
-    return PdfRequestSignatureResult(
-        doc_id=input.doc_id,
-        status="awaiting_user_signature",
-        guidance=guidance,
-    )
+    return _awaiting_result(input.doc_id, plan, 0, guidance)
 
 
 class PdfExportStateError(ModelFacingError):

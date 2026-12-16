@@ -99,9 +99,11 @@ source_modules =
     services.pdf_edit_engine
     services.pdf_overlay
     services.pdf_signing
+    services.pdf_ceremony
     services.pdf_documents_repo
     services.pdf_ports
     models.pdf_forms
+    models.pdf_signing
     db.models.pdf_documents
     mcp_server.app_tools.pdf_signer
     mcp_server.enhancers.pdf_forms
