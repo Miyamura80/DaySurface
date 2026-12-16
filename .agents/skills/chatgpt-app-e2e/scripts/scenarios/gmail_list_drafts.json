@@ -1,0 +1,30 @@
+{
+  "comment": "gmail_list_drafts is headless (no ui:// app); the composer iframe from gmail_compose is what renders. The draft must exist first: the old crash (metadataHeaders on drafts.get) only fired with >= 1 draft, and the fake Gmail backend now rejects unknown params like the real client. round_trip grades gmail_list_drafts itself, so an isError result fails the run, and result_contains requires its payload to list the new draft. The body text is not asserted: the model words it freely. The prompt asks for the list once the draft is saved: with a bare 'then', the model has listed first (an empty, successful list) and composed after, which result_contains rightly fails.",
+  "prompt": "draft an email to dana@northwind.vc, subject Board pack, saying the board pack is attached. once it's saved, list my daysurface drafts so I can check it's there",
+  "plan": [
+    {
+      "match": "gmail_compose",
+      "args": {
+        "to": "dana@northwind.vc",
+        "subject": "Board pack"
+      }
+    },
+    {
+      "match": "gmail_list_drafts"
+    }
+  ],
+  "app_uri": "ui://daysurface/gmail_inbox",
+  "expect": {
+    "tool_called": "gmail_list_drafts",
+    "round_trip": true,
+    "result_contains": [
+      "dana@northwind.vc",
+      "Board pack"
+    ],
+    "app_rendered": true,
+    "dom_contains": [
+      "dana@northwind.vc",
+      "Board pack"
+    ]
+  }
+}

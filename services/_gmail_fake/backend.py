@@ -38,6 +38,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from services._gmail_fake.fixtures import _DEMO_EMAIL, _THREADS, _b64url, _headers
+from services._gmail_fake.params import validated
 from services._gmail_fake.rotating import (
     rotating_attachment_bytes,
     stored_draft_attachment_id,
@@ -170,8 +171,8 @@ def _mime_to_payload(raw_b64url: str) -> dict[str, Any]:
 
 # Fake Resource chain. Methods take ``**kwargs`` because they mirror
 # googleapiclient's camelCase Gmail API (userId, maxResults, metadataHeaders, ...)
-# and only a couple of values matter to the fixtures - keeping the surface liberal
-# avoids brittle signatures without renaming anything.
+# and only a couple of values matter to the fixtures. ``@validated`` still rejects
+# any keyword the real method lacks, as googleapiclient does (see params.py).
 
 
 class _Executable:
@@ -200,6 +201,7 @@ class _MissingDraft(_Executable):
         raise HttpError(SimpleNamespace(status=404, reason="Not Found"), body.encode())
 
 
+@validated("users.threads")
 class _Threads:
     def get(self, **kwargs: Any) -> _Executable:
         tid = kwargs.get("id")
@@ -219,6 +221,7 @@ class _Threads:
         return _Executable({"threads": [{"id": tid} for tid in _THREADS]})
 
 
+@validated("users.drafts")
 class _Drafts:
     """In-memory draft store backing the compose/reply/send e2e paths.
 
@@ -318,11 +321,13 @@ class _Drafts:
         )
 
 
+@validated("users.labels")
 class _Labels:
     def list(self, **kwargs: Any) -> _Executable:
         return _Executable({"labels": []})
 
 
+@validated("users.messages.attachments")
 class _Attachments:
     def get(self, **kwargs: Any) -> _Executable:
         # Bytes the fake minted an id for while parsing a draft's MIME. A draft
@@ -353,6 +358,7 @@ class _Attachments:
         )
 
 
+@validated("users.messages")
 class _Messages:
     def attachments(self) -> _Attachments:
         return _Attachments()
@@ -367,6 +373,7 @@ class _Messages:
         raise _http_404(f"message {message_id}")
 
 
+@validated("users")
 class _Users:
     def __init__(self, drafts_store: dict[str, dict[str, Any]]) -> None:
         self._drafts_store = drafts_store
