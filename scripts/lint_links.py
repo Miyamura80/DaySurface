@@ -34,75 +34,13 @@ BOT_BLOCKED_DOMAINS = [
     r"https://chatgpt\.com/.*",
 ]
 
-# Domains we deliberately keep OFF the Claude Code cloud sandbox network
-# allowlist because they are programmable endpoints (SSRF relays, RPC, package/
-# tool registries, render-and-share services) that widen the data-exfiltration
-# surface, not static docs. The sandbox egress proxy returns 403 for them, so we
-# skip them only when running inside the cloud sandbox. Normal CI (open egress)
-# still checks them for real. See `make lint_links` discussion / network policy.
-CLOUD_SANDBOX_IGNORES = [
-    r"https?://(www\.)?shields\.io(/|\?|$)",
-    r"https?://img\.shields\.io(/|\?|$)",
-    r"https?://rpc\.tempo\.xyz(/|\?|$)",
-    r"https?://registry\.modelcontextprotocol\.io(/|\?|$)",
-    r"https?://mcp\.daysurface\.com(/|\?|$)",
-    r"https?://carbon\.now\.sh(/|\?|$)",
-    r"https?://chalk\.ist(/|\?|$)",
-    r"https?://facilitator\.x402\.org(/|\?|$)",
-    r"https?://jules\.googleapis\.com(/|\?|$)",
-    r"https?://skills\.sh(/|\?|$)",
-    r"https?://banner\.godori\.dev(/|\?|$)",
-    r"https?://contrib\.rocks(/|\?|$)",
-    r"https?://(www\.)?render\.com(/|\?|$)",
-    r"https?://(www\.)?railway\.com(/|\?|$)",
-    # VS Code Marketplace is a publish surface (extension gallery API); keep it
-    # off the allowlist rather than grant standing egress for one convenience
-    # link to an extension page.
-    r"https?://marketplace\.visualstudio\.com(/|\?|$)",
-    # One-click MCP install deep links in the README's client table. Both hosts
-    # are programmable surfaces an attacker could push data into and read back
-    # (claude.ai is a chat product; vscode.dev is a full web IDE), so they stay
-    # off the allowlist and are skipped in the sandbox only.
-    r"https?://(www\.)?claude\.ai(/|\?|$)",
-    r"https?://(www\.)?vscode\.dev(/|\?|$)",
-    # cursor.com/install-mcp takes a base64 `config=` deep-link parameter the
-    # host decodes and acts on - same relay shape as the other install links, so
-    # it stays off the allowlist and is skipped in the sandbox only.
-    r"https?://(www\.)?cursor\.com(/|\?|$)",
-    # GitHub hosts user-writable, readable-back surfaces (gists, repo contents,
-    # issue bodies) - a textbook publish-then-read exfil channel. Skip in the
-    # sandbox rather than grant standing egress for repo links.
-    r"https?://(www\.)?github\.com(/|\?|$)",
-    # github.io is a user-publishable hosting apex (anyone can serve a site on a
-    # subdomain), and the Goose install deep link in the README's client table
-    # takes a `?url=` parameter the host acts on - same relay shape as
-    # shields.io. Both reasons keep it off the allowlist.
-    r"https?://([a-z0-9-]+\.)?github\.io(/|\?|$)",
-    # Package registry (publish-then-read), same reasoning as the MCP registry.
-    r"https?://docs\.pypi\.org(/|\?|$)",
-    # Platform apexes carrying APIs/webhooks well beyond the one doc link.
-    # (jules.googleapis.com is already listed above.)
-    r"https?://jules\.google(/|\?|$)",
-    r"https?://developers\.openai\.com(/|\?|$)",
-    # --- Static docs/blogs: read-only GETs, no exfil channel. --------------
-    # These are the one group that would be *better* served by the sandbox
-    # network allowlist ("Network access -> Custom" in the environment config),
-    # which would make them pass here AND in CI. They are listed here only so a
-    # cloud session can commit markdown at all. Move them to the allowlist and
-    # delete these four lines when convenient.
-    r"https?://(docs\.)?pydantic\.dev(/|\?|$)",
-    r"https?://(www\.)?fumadocs\.dev(/|\?|$)",
-    r"https?://(www\.)?mcpcat\.io(/|\?|$)",
-    r"https?://(www\.)?obsidiansecurity\.com(/|\?|$)",
-]
-
-# Files whose external links are deliberately not checked inside the cloud
-# sandbox. The research doc cites ~20 third-party news/vendor pages; rather than
-# widen the sandbox allowlist to all of them, we skip the file in the sandbox
-# only. Normal CI (open egress) still link-checks it.
-CLOUD_SANDBOX_IGNORE_FILES = [
-    "./docs/agentic_payment_protocols_research.md",
-]
+# Inside the Claude Code cloud sandbox, outbound HTTP goes through an allowlist
+# proxy that 403s most hosts, and some allowlisted hosts (github.com) still 403
+# sandbox traffic. External results there say nothing about whether a link is
+# dead, so the sandbox checks only local (relative) links. GitHub Actions CI and
+# local runs have open egress and still check every external link except those
+# in BOT_BLOCKED_DOMAINS.
+CLOUD_SANDBOX_IGNORES = [r"https?://.*"]
 
 
 def _in_claude_code_cloud() -> bool:
@@ -173,9 +111,6 @@ def _build_cmd(extra_ignores: list[str]) -> list[str]:
         "-path",
         "*/.astro/*",
     ]
-    if _in_claude_code_cloud():
-        for path in CLOUD_SANDBOX_IGNORE_FILES:
-            find_cmd.extend(["-not", "-path", path])
 
     md_files = (
         subprocess.run(
@@ -206,8 +141,7 @@ def main() -> int:
     if _in_claude_code_cloud():
         print(
             "Claude Code cloud sandbox detected (CLAUDE_CODE_REMOTE=true): "
-            "skipping egress-restricted, exfil-sensitive domains that are kept "
-            "off the network allowlist. These are still checked in normal CI.",
+            "checking local links only. External links are checked in CI.",
             file=sys.stderr,
         )
         ignores.extend(CLOUD_SANDBOX_IGNORES)
