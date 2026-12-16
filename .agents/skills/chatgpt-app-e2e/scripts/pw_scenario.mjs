@@ -19,7 +19,7 @@
 // Writes $E2E_HOME/pw_result_<name>.json for the oracle (mcp_probe.py) and a
 // screenshot. Exits non-zero on any drive/render failure so run_test.sh aborts
 // before grading (a no-op run must FAIL, never fall through to a stale verdict).
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { startWebviewProxy } from "./cdp_webview_proxy.mjs";
@@ -233,6 +233,23 @@ const app = spawn(BIN, [
 // 1280x820 is the app window at the top-left of the Xvfb screen (VIDEO_SIZE overrides).
 // Filming starts once the composer is ready, so the clip skips the launch spinner.
 const VIDEO_DIR = process.env.RECORD_VIDEO_DIR || process.env.VIDEO_DIR;
+// Host-window screenshots come from the X display itself, like the video, not
+// from Playwright over CDP. A CDP capture of the host page re-composites the
+// MCP App's <webview> guest at the host's width (~1400px), so it showed the app
+// clipped at its 736px slot while the real screen showed it laid out correctly.
+// Falls back to the CDP capture when there is no display or ffmpeg fails.
+const SCREEN_SIZE = process.env.VIDEO_SIZE || "1280x820";
+async function screenShot(page, file) {
+  if (process.env.DISPLAY) {
+    const r = spawnSync("ffmpeg", [
+      "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", SCREEN_SIZE,
+      "-i", process.env.DISPLAY, "-frames:v", "1", file,
+    ]);
+    if (r.status === 0) return;
+  }
+  await page?.screenshot({ path: file });
+}
+
 // While recording, hold each captured state 1.5s so a human can follow it.
 const linger = (w) => (recorder && w ? w.waitForTimeout(1500).catch(() => {}) : Promise.resolve());
 let recorder;
@@ -268,7 +285,8 @@ try {
     if (!win) await sleep(1000);
   }
   if (!win) throw new Error("app window never opened");
-  await win.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
+  // No setViewportSize: an emulated viewport that differs from the real window
+  // makes CDP captures and clicks disagree with what is on screen.
 
   // First launch in a fresh CODEX_HOME walks through onboarding: "Which best
   // describes your work?" (no Skip: pick a role, Continue), a "Skip setup?" dialog
@@ -345,7 +363,7 @@ try {
       // pre-click state too so the before/after pair is reviewable.
       if (interact) await ownWin().screenshot({ path: shot.replace(/\.png$/, "_before.png") }).catch(() => {});
       // the whole host window too: the app in context, inline in the chat
-      await win.screenshot({ path: shot.replace(/\.png$/, ".host.png") }).catch(() => {});
+      await screenShot(win, shot.replace(/\.png$/, ".host.png")).catch(() => {});
       log("screenshot ->", shot);
     }
 
@@ -494,7 +512,7 @@ try {
         log(`  frame url=${f.url().slice(0, 80)} main=${f === w.mainFrame()} text="${snip}"`);
       }
     }
-    if (shot) { await win.screenshot({ path: shot }).catch(() => {}); }
+    if (shot) { await screenShot(win, shot).catch(() => {}); }
   }
 
   // The tool-call record: the session file this turn created, once Codex has
@@ -510,7 +528,7 @@ try {
   log(`session: ${result.session} (turn_complete=${result.turn_complete})`);
   // The finished chat, for tools whose answer is the model's reply rather than
   // the iframe (e.g. a headless call made after the app rendered).
-  if (shot) await win.screenshot({ path: shot.replace(/\.png$/, ".final.png") }).catch(() => {});
+  if (shot) await screenShot(win, shot.replace(/\.png$/, ".final.png")).catch(() => {});
   if (recorder) await win.waitForTimeout(3000); // end the clip on the result, not the close
 
   writeResult();
@@ -525,7 +543,7 @@ try {
   console.log("DRIVE: ERROR", e.message.split("\n")[0]);
   result.session = newSession(before);
   writeResult();
-  try { if (shot && win) await win.screenshot({ path: shot }); } catch {}
+  try { if (shot) await screenShot(win, shot); } catch {}
 } finally {
   await stopRecording();
   await browser?.close().catch(() => {});
