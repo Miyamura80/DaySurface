@@ -368,8 +368,10 @@ rollout, means the host never tried (check the tool returned `_meta.ui`).
 Each drive saves two screenshots: `shot_<name>.png` (the app itself) and
 `shot_<name>.host.png` (the whole ChatGPT window, app inline in the chat).
 Host-window shots (`.host.png`, `.final.png`, failure shots) are grabbed from the
-X display with ffmpeg, like the video. Do not switch them back to Playwright's
-`page.screenshot()` over CDP: that re-composites the MCP App `<webview>` at the
+whole X display with ffmpeg, like the video, so ffmpeg must be installed. Only
+when there is no `DISPLAY` or ffmpeg fails does the driver fall back to
+Playwright's `page.screenshot()` over CDP, and it logs that it did. Do not make
+the CDP capture the primary grab again: it re-composites the MCP App `<webview>` at the
 host's width and shows the app clipped at its slot when the real screen does not.
 For the same reason the driver sets no emulated viewport on the host window.
 

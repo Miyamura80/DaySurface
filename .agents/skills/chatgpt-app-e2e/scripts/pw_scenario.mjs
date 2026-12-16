@@ -237,15 +237,19 @@ const VIDEO_DIR = process.env.RECORD_VIDEO_DIR || process.env.VIDEO_DIR;
 // from Playwright over CDP. A CDP capture of the host page re-composites the
 // MCP App's <webview> guest at the host's width (~1400px), so it showed the app
 // clipped at its 736px slot while the real screen showed it laid out correctly.
-// Falls back to the CDP capture when there is no display or ffmpeg fails.
-const SCREEN_SIZE = process.env.VIDEO_SIZE || "1280x820";
+// It grabs the whole display (no -video_size), so it never crops the window.
+// Falls back to the CDP capture, loudly, when there is no display or ffmpeg
+// fails: that image can show the app clipped when it is not.
 async function screenShot(page, file) {
   if (process.env.DISPLAY) {
     const r = spawnSync("ffmpeg", [
-      "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", SCREEN_SIZE,
+      "-y", "-loglevel", "error", "-f", "x11grab",
       "-i", process.env.DISPLAY, "-frames:v", "1", file,
     ]);
     if (r.status === 0) return;
+    log(`x11grab screenshot failed (${r.error?.code ?? `exit ${r.status}`}); CDP fallback, may show the app clipped: ${file}`);
+  } else {
+    log(`no DISPLAY; CDP fallback screenshot, may show the app clipped: ${file}`);
   }
   await page?.screenshot({ path: file });
 }
