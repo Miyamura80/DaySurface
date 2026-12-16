@@ -1,0 +1,385 @@
+"""New PDF sources/destinations, add_field, and pdf_list_sessions.
+
+- sources: upload (base64) and url (SSRF-guarded, IP-pinned fetch);
+- destinations: download (signed link or bytes) and gmail_draft
+  replace_original;
+- pdf_edit add_field on a flat PDF, then signing into the new field;
+- pdf_list_sessions status reporting.
+"""
+
+import base64
+import datetime as dt
+import socket
+from typing import Literal
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from api_server.routes import pdf_download as route
+from models.gmail import GmailDraftAttachment, GmailDraftAttachmentsResult
+from models.pdf_forms import (
+    AddFieldOp,
+    DownloadDestination,
+    GmailDraftDestination,
+    PdfDocStatus,
+    PdfEditInput,
+    PdfExportedAttachment,
+    PdfExportInput,
+    SetFieldOp,
+    UploadSource,
+    UrlSource,
+)
+from models.pdf_signing import PdfListSessionsInput, SignaturePlacement
+from services import pdf_gmail_bridge as bridge
+from services.pdf_edit_engine import PdfEditBatchError
+from services.pdf_ext import download, sources
+from services.pdf_ext.sessions_svc import pdf_list_sessions
+from services.pdf_forms_svc import pdf_edit, pdf_export
+from services.pdf_ports import ExportContext, resolve_source
+from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
+from tests.pdf_harness import PdfSigningTestBase
+from tests.test_template import TestTemplate
+
+_PDF = make_flat_pdf()
+
+
+def _addrinfo(*ips: str):
+    def fake(host, port, type=0):  # noqa: A002 - mirrors socket.getaddrinfo
+        family = socket.AF_INET6 if ":" in ips[0] else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
+
+    return patch.object(sources.socket, "getaddrinfo", side_effect=fake)
+
+
+def _client(handler):
+    return patch.object(
+        sources,
+        "_http_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+class TestUploadSource(TestTemplate):
+    def test_upload_decodes_and_sanitizes_filename(self):
+        resolved = resolve_source(
+            "u1",
+            UploadSource(
+                filename="../../etc/cert.pdf",
+                data_base64=base64.b64encode(_PDF).decode(),
+            ),
+        )
+        assert resolved.data == _PDF
+        assert resolved.filename == "cert.pdf"
+
+    def test_bad_base64_rejected(self):
+        with pytest.raises(sources.PdfSourceError, match="base64"):
+            resolve_source("u1", UploadSource(filename="a.pdf", data_base64="!!!"))
+
+
+class TestUrlSource(TestTemplate):
+    def test_fetch_is_pinned_to_the_checked_address(self):
+        seen = {}
+
+        def handler(request: httpx.Request):
+            seen.update(
+                url=str(request.url),
+                host=request.headers["host"],
+                sni=request.extensions.get("sni_hostname"),
+            )
+            return httpx.Response(
+                200,
+                content=_PDF,
+                headers={"content-disposition": 'attachment; filename="cert.pdf"'},
+            )
+
+        with _addrinfo("93.184.216.34"), _client(handler):
+            resolved = resolve_source(
+                "u1", UrlSource(url="https://docs.example.com/x/y?id=1")
+            )
+        assert resolved.data == _PDF
+        assert resolved.filename == "cert.pdf"
+        assert seen == {
+            "url": "https://93.184.216.34/x/y?id=1",
+            "host": "docs.example.com",
+            "sni": "docs.example.com",
+        }
+
+    @pytest.mark.parametrize(
+        "ip",
+        ["127.0.0.1", "10.0.0.5", "169.254.169.254", "100.64.0.1", "::1", "fd00::1"],
+    )
+    def test_non_public_addresses_refused(self, ip):
+        with (
+            _addrinfo(ip),
+            _client(lambda r: httpx.Response(200, content=_PDF)),
+            pytest.raises(sources.PdfSourceError, match="non-public"),
+        ):
+            resolve_source("u1", UrlSource(url="https://internal.example/"))
+
+    def test_redirect_to_private_address_refused(self):
+        def handler(request):
+            return httpx.Response(302, headers={"location": "https://evil.example/"})
+
+        def addrinfo(host, port, type=0):  # noqa: A002 - mirrors socket.getaddrinfo
+            ip = "93.184.216.34" if host == "docs.example.com" else "10.1.2.3"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        with (
+            patch.object(sources.socket, "getaddrinfo", side_effect=addrinfo),
+            _client(handler),
+            pytest.raises(sources.PdfSourceError, match="non-public"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
+
+    def test_http_and_credentials_refused(self):
+        for url in ("http://docs.example.com/a.pdf", "https://u:p@docs.example.com/"):
+            with pytest.raises(sources.PdfSourceError):
+                resolve_source("u1", UrlSource(url=url))
+
+    def test_oversize_body_refused(self):
+        with (
+            _addrinfo("93.184.216.34"),
+            _client(lambda r: httpx.Response(200, content=b"x" * 64)),
+            patch.object(sources.global_config.pdf_forms, "max_document_bytes", 32),
+            pytest.raises(sources.PdfSourceError, match="over the 32-byte"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
+
+    def test_redirect_loop_capped(self):
+        loop = lambda r: httpx.Response(302, headers={"location": "/again"})  # noqa: E731
+        with (
+            _addrinfo("93.184.216.34"),
+            _client(loop),
+            pytest.raises(sources.PdfSourceError, match="Too many redirects"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
+
+
+class TestDownloadDestination(PdfSigningTestBase):
+    def _export(self, doc_id: str, mode: Literal["url", "bytes"] = "url"):
+        return pdf_export(
+            PdfExportInput(
+                user_id="u1",
+                doc_id=doc_id,
+                destination=DownloadDestination(mode=mode),
+            )
+        )
+
+    def test_bytes_mode_returns_pdf(self):
+        opened = self._open(_PDF)
+        result = self._export(opened.doc_id, mode="bytes")
+        assert base64.b64decode(result.data_base64 or "") == _PDF
+        assert result.download_url is None
+
+    def test_link_serves_pdf_until_document_changes(self):
+        opened = self._open(make_acroform_pdf(), filename="nda.pdf")
+        result = self._export(opened.doc_id)
+        assert result.download_url and result.data_base64 is None
+        token = result.download_url.rsplit("/", 1)[-1]
+        client = TestClient(_app())
+        response = client.get(f"/pdf/download/{token}")
+        assert response.status_code == 200
+        assert response.content.startswith(b"%PDF-")
+        assert 'filename="nda-filled.pdf"' in response.headers["content-disposition"]
+        # An edit after export makes the old link stale.
+        pdf_edit(
+            PdfEditInput(
+                user_id="u1",
+                doc_id=opened.doc_id,
+                ops=[SetFieldOp(name="full_name", value="Changed")],
+            )
+        )
+        assert client.get(f"/pdf/download/{token}").status_code == 404
+
+    def test_forged_and_expired_links_refused(self):
+        opened = self._open(_PDF)
+        token = download.mint_token(
+            doc_id=opened.doc_id,
+            user_id="u1",
+            filename="a.pdf",
+            data=_PDF,
+            expires=dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1),
+        )
+        client = TestClient(_app())
+        assert client.get(f"/pdf/download/{token}").status_code == 404
+        payload, _, _ = token.partition(".")
+        assert client.get(f"/pdf/download/{payload}.AAAA").status_code == 404
+        assert client.get("/pdf/download/garbage").status_code == 404
+
+
+def _app():
+    from fastapi import FastAPI  # noqa: PLC0415 - minimal app, no middleware
+
+    app = FastAPI()
+    app.include_router(route.router)
+    return app
+
+
+def _att(name: str, size: int, att_id: str) -> GmailDraftAttachment:
+    return GmailDraftAttachment(
+        filename=name,
+        mime_type="application/pdf",
+        size=size,
+        attachment_id=att_id,
+        message_id="m",
+    )
+
+
+class TestReplaceOriginal(TestTemplate):
+    _CTX = ExportContext(doc_id="d", original_filename="cert.pdf", original_size=100)
+
+    def _deliver(self, destination, filename, after_add, after_remove=None):
+        with (
+            patch.object(
+                bridge,
+                "gmail_add_attachment",
+                return_value=GmailDraftAttachmentsResult(
+                    draft_id="d1", attachments=after_add
+                ),
+            ),
+            patch.object(
+                bridge,
+                "gmail_remove_attachment",
+                return_value=GmailDraftAttachmentsResult(
+                    draft_id="d1", attachments=after_remove or []
+                ),
+            ) as remove,
+        ):
+            result = bridge._deliver_to_gmail_draft(
+                "u1", destination, filename, b"%PDF-new", self._CTX
+            )
+        return result, remove
+
+    def test_original_removed_after_signed_copy_added(self):
+        result, remove = self._deliver(
+            GmailDraftDestination(draft_id="d1", replace_original=True),
+            "cert-signed.pdf",
+            [_att("cert.pdf", 100, "a-old"), _att("cert-signed.pdf", 200, "a-new")],
+            [_att("cert-signed.pdf", 200, "a-new2")],
+        )
+        assert remove.call_args.args[0].attachment_id == "a-old"
+        assert result.replaced_attachments == ["cert.pdf"]
+        assert [a.filename for a in result.attachments] == ["cert-signed.pdf"]
+
+    def test_same_filename_told_apart_by_size(self):
+        targets = bridge._replace_targets(
+            [
+                PdfExportedAttachment(filename="cert.pdf", size=100, attachment_id="o"),
+                PdfExportedAttachment(filename="cert.pdf", size=200, attachment_id="n"),
+            ],
+            "cert.pdf",
+            self._CTX,
+        )
+        assert [t.attachment_id for t in targets] == ["o"]
+
+    def test_nothing_to_replace_warns(self):
+        result, remove = self._deliver(
+            GmailDraftDestination(draft_id="d1", replace_original=True),
+            "cert-signed.pdf",
+            [_att("cert-signed.pdf", 200, "a-new")],
+        )
+        remove.assert_not_called()
+        assert result.warnings and "replace_original" in result.warnings[0]
+
+    def test_default_keeps_original(self):
+        _, remove = self._deliver(
+            GmailDraftDestination(draft_id="d1"),
+            "cert-signed.pdf",
+            [_att("cert.pdf", 100, "a-old"), _att("cert-signed.pdf", 200, "a-new")],
+        )
+        remove.assert_not_called()
+
+
+class TestAddField(PdfSigningTestBase):
+    def test_add_fields_to_flat_pdf_then_fill_and_sign(self):
+        opened = self._open(make_flat_pdf())
+        assert not opened.has_acroform
+        result = pdf_edit(
+            PdfEditInput(
+                user_id="u1",
+                doc_id=opened.doc_id,
+                ops=[
+                    AddFieldOp(
+                        kind="signature",
+                        name="sig",
+                        page=1,
+                        x=72,
+                        y=100,
+                        width=200,
+                        height=40,
+                    ),
+                    AddFieldOp(
+                        kind="date",
+                        name="date",
+                        page=1,
+                        x=300,
+                        y=100,
+                        width=100,
+                        height=18,
+                    ),
+                    SetFieldOp(name="date", value="16/12/2026"),
+                ],
+            )
+        )
+        by_name = {f.name: f for f in result.fields}
+        assert by_name["sig"].field_type == "signature"
+        assert by_name["date"].field_type == "text"
+        assert by_name["date"].value == "16/12/2026"
+        self._request(opened.doc_id, SignaturePlacement(field_name="sig"))
+        doc, _ = self._sign(opened.doc_id)
+        assert doc.status == "signed"
+
+    def test_duplicate_and_off_page_fields_rejected(self):
+        opened = self._open(make_acroform_pdf())
+        with pytest.raises(PdfEditBatchError) as exc:
+            pdf_edit(
+                PdfEditInput(
+                    user_id="u1",
+                    doc_id=opened.doc_id,
+                    ops=[
+                        AddFieldOp(
+                            kind="text",
+                            name="full_name",
+                            page=1,
+                            x=1,
+                            y=1,
+                            width=10,
+                            height=10,
+                        ),
+                        AddFieldOp(
+                            kind="text",
+                            name="far",
+                            page=1,
+                            x=600,
+                            y=1,
+                            width=100,
+                            height=10,
+                        ),
+                    ],
+                )
+            )
+        errors = [e["error"] for e in exc.value.errors]
+        assert "already exists" in errors[0]
+        assert "not inside page" in errors[1]
+
+
+class TestListSessions(PdfSigningTestBase):
+    def test_status_detail_per_document(self):
+        open_doc = self._open(make_flat_pdf(), filename="open.pdf")
+        awaiting = self._open_awaiting()
+        signed = self._open_awaiting()
+        self._sign(signed)
+        result = pdf_list_sessions(PdfListSessionsInput(user_id="u1"))
+        by_id = {s.doc_id: s for s in result.sessions}
+        assert by_id[open_doc.doc_id].status_detail == "open"
+        assert by_id[awaiting].status_detail == "awaiting signature from Signer"
+        assert by_id[signed].status_detail == "signed"
+        assert by_id[signed].signers[0].signed_by == "Eito Miyamura"
+        assert by_id[open_doc.doc_id].source_type == "gmail_attachment"
+        only_signed = pdf_list_sessions(
+            PdfListSessionsInput(user_id="u1", status=PdfDocStatus.SIGNED)
+        )
+        assert [s.doc_id for s in only_signed.sessions] == [signed]
+        assert pdf_list_sessions(PdfListSessionsInput(user_id="u2")).sessions == []

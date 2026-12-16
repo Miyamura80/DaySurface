@@ -25,10 +25,19 @@ from models.gmail import (
     AttachmentInput,
     GmailAddAttachmentInput,
     GmailGetAttachmentInput,
+    GmailRemoveAttachmentInput,
 )
-from models.pdf_forms import GmailAttachmentSource, PdfDelivery, PdfExportedAttachment
+from models.pdf_forms import (
+    GmailAttachmentSource,
+    GmailDraftDestination,
+    PdfDelivery,
+    PdfExportedAttachment,
+)
 from services import ModelFacingError
-from services.gmail_attachments_svc import gmail_add_attachment
+from services.gmail_attachments_svc import (
+    gmail_add_attachment,
+    gmail_remove_attachment,
+)
 from services.gmail_draft_helpers import _none_if_absent
 from services.gmail_messages_svc import gmail_get_attachment
 from services.gmail_svc import (
@@ -37,6 +46,7 @@ from services.gmail_svc import (
     _parse_message_resource,
 )
 from services.pdf_ports import (
+    ExportContext,
     ResolvedPdfSource,
     register_destination_handler,
     register_source_resolver,
@@ -199,10 +209,35 @@ def _resolve_gmail_attachment(
     )
 
 
+def _replace_targets(
+    attachments: list[PdfExportedAttachment], new_filename: str, ctx: ExportContext
+) -> list[PdfExportedAttachment]:
+    """The draft's copies of the original PDF, never the file just added.
+
+    Matched by the opened document's filename. When the export reuses that
+    filename, the original size tells the copies apart; a same-size clash
+    replaces nothing rather than guessing.
+    """
+    named = [a for a in attachments if a.filename == ctx.original_filename]
+    if new_filename != ctx.original_filename:
+        return named
+    by_size = [a for a in named if a.size == ctx.original_size]
+    return by_size if len(by_size) < len(named) else []
+
+
 def _deliver_to_gmail_draft(
-    user_id: str, destination: Any, filename: str, data: bytes
+    user_id: str,
+    destination: GmailDraftDestination,
+    filename: str,
+    data: bytes,
+    ctx: ExportContext,
 ) -> PdfDelivery:
-    """Attach the exported PDF to a Gmail draft via the existing service."""
+    """Attach the exported PDF to a Gmail draft via the existing service.
+
+    ``replace_original`` removes the original's copies only AFTER the new
+    file is attached, so a failure part-way never leaves the draft with
+    neither file.
+    """
     result = gmail_add_attachment(
         GmailAddAttachmentInput(
             user_id=user_id,
@@ -214,17 +249,49 @@ def _deliver_to_gmail_draft(
             ),
         )
     )
+    attachments = [
+        PdfExportedAttachment(
+            filename=a.filename,
+            mime_type=a.mime_type,
+            size=a.size,
+            attachment_id=a.attachment_id,
+        )
+        for a in result.attachments
+    ]
+    replaced: list[str] = []
+    warnings: list[str] = []
+    if destination.replace_original:
+        targets = _replace_targets(attachments, filename, ctx)
+        if not targets:
+            warnings.append(
+                f"replace_original: no attachment named "
+                f"{ctx.original_filename!r} was found on the draft to replace "
+                "(or it could not be told apart from the new file); the new "
+                "file was added alongside the existing attachments."
+            )
+        for target in targets:
+            after = gmail_remove_attachment(
+                GmailRemoveAttachmentInput(
+                    user_id=user_id,
+                    draft_id=destination.draft_id,
+                    attachment_id=target.attachment_id or "",
+                )
+            )
+            replaced.append(target.filename or "")
+            attachments = [
+                PdfExportedAttachment(
+                    filename=a.filename,
+                    mime_type=a.mime_type,
+                    size=a.size,
+                    attachment_id=a.attachment_id,
+                )
+                for a in after.attachments
+            ]
     return PdfDelivery(
         ref_id=result.draft_id,
-        attachments=[
-            PdfExportedAttachment(
-                filename=a.filename,
-                mime_type=a.mime_type,
-                size=a.size,
-                attachment_id=a.attachment_id,
-            )
-            for a in result.attachments
-        ],
+        attachments=attachments,
+        replaced_attachments=replaced,
+        warnings=warnings,
     )
 
 

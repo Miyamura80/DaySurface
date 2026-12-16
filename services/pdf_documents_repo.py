@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from human_id import generate_id
+from sqlalchemy.orm import defer
 
 from common import global_config
 from db.engine import use_db_session
@@ -357,3 +358,25 @@ def sweep_expired_documents() -> int:
         )
         session.commit()
     return int(removed)
+
+
+def list_documents(user_id: str, *, limit: int) -> list[PdfDocument]:
+    """The owner's sessions, newest activity first - metadata columns only.
+
+    The byte columns are deferred so listing never pulls whole PDFs into
+    memory; callers must not touch ``original_bytes``/``current_bytes``/
+    ``presign_bytes`` on the returned rows.
+    """
+    with use_db_session() as session:
+        return (
+            session.query(PdfDocument)
+            .options(
+                defer(PdfDocument.original_bytes),
+                defer(PdfDocument.current_bytes),
+                defer(PdfDocument.presign_bytes),
+            )
+            .filter(PdfDocument.user_id == user_id)
+            .order_by(PdfDocument.updated_at.desc())
+            .limit(limit)
+            .all()
+        )

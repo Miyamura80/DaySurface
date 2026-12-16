@@ -101,15 +101,19 @@
   },
   {
     "name": "pdf_edit",
-    "description": "Apply a batch of edits to an open PDF document session. Ops: {op:'set_field', name, value} fills an AcroForm field (checkbox/radio/choice values must match the field's options); {op:'add_text', page, x, y, text, font_size?} stamps a text overlay onto a flat PDF at PDF user-space coordinates (origin bottom-left, points). The batch is atomic: any invalid op rejects the whole batch and the document is unchanged. Pass render_pages (1-based) to get PNG renders back for verifying placement. Rejected once a signature has been requested or the document is signed."
+    "description": "Apply a batch of edits to an open PDF document session. Ops: {op:'set_field', name, value} fills an AcroForm field (checkbox/radio/choice values must match the field's options); {op:'add_text', page, x, y, text, font_size?} stamps a text overlay onto a flat PDF at PDF user-space coordinates (origin bottom-left, points); {op:'add_field', kind:'text'|'signature'|'date', name, page, x, y, width, height} creates an empty field on a flat PDF (e.g. a signature field for pdf_request_signature). The batch is atomic: any invalid op rejects the whole batch and the document is unchanged. Pass render_pages (1-based) to get PNG renders back for verifying placement. Rejected once a signature has been requested or the document is signed."
   },
   {
     "name": "pdf_export",
-    "description": "Deliver a PDF document session to its destination - v1: attach it to an existing Gmail draft, server-side (the PDF bytes never enter this conversation). Default filename is '{original-stem}-signed.pdf' for signed documents, '{original-stem}-filled.pdf' otherwise; override with destination.filename. Returns the draft's resulting attachment list. Rejected while a signature request is pending."
+    "description": "Deliver a PDF document session. destination {type:'gmail_draft', draft_id, replace_original?} attaches it to a Gmail draft server-side (bytes never enter this conversation); replace_original=true removes the draft's copy of the original file so only the new one remains. {type:'download', mode:'url'|'bytes'} returns a short-lived signed link (default) or base64 bytes. Default filename is '{original-stem}-signed.pdf' for signed documents, '{original-stem}-filled.pdf' otherwise; override with destination.filename. Rejected while a signing ceremony is in progress."
+  },
+  {
+    "name": "pdf_list_sessions",
+    "description": "List the user's PDF document sessions, most recently active first: doc_id, filename, status (open / awaiting signature from <signer> / signed), where each PDF came from, per-signer progress and the last export. Use it to tell which documents are signed and which are still waiting for someone. Sessions expire after pdf_forms.session_ttl_hours of inactivity."
   },
   {
     "name": "pdf_open",
-    "description": "Open a PDF into a server-side editing session and return everything needed to plan edits: a doc_id handle, the fillable form-field inventory (name, type, current value, page, rect), and - for flat PDFs without form fields - the existing text layout with coordinates for anchoring text overlays. The PDF bytes stay server-side; every later pdf_* call takes the doc_id. Optionally pass render_pages (1-based page numbers) to also get PNG renders of pages for visual inspection. Coordinates are PDF user space: origin at the page's bottom-left corner, in points (1/72 inch)."
+    "description": "Open a PDF into a server-side editing session and return everything needed to plan edits. source: {type:'gmail_attachment', message_id, attachment_id}, {type:'url', url} (public https), or {type:'upload', filename, data_base64}. Returns a doc_id handle, the fillable form-field inventory (name, type, current value, page, rect), and - for flat PDFs without form fields - the existing text layout with coordinates for anchoring text overlays. The PDF bytes stay server-side; every later pdf_* call takes the doc_id. Optionally pass render_pages (1-based page numbers) to also get PNG renders of pages for visual inspection. Coordinates are PDF user space: origin at the page's bottom-left corner, in points (1/72 inch)."
   },
   {
     "name": "pdf_request_signature",

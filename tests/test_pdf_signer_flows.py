@@ -244,7 +244,7 @@ class TestPdfExport(PdfSigningTestBase):
     def _stub_delivery(self):
         delivered: dict = {}
 
-        def _handler(user_id, destination, filename, data):
+        def _handler(user_id, destination, filename, data, context):
             delivered.update(
                 user_id=user_id,
                 draft_id=destination.draft_id,
@@ -307,7 +307,9 @@ class TestPdfExport(PdfSigningTestBase):
         _, stub = self._stub_delivery()
         with stub:
             result = self._export(opened.doc_id)
-        assert "data_base64" not in result.model_dump_json()
+        # Only the download destination (mode="bytes") may carry bytes; a
+        # Gmail export leaves the field empty and no base64 PDF anywhere.
+        assert result.data_base64 is None
         assert "JVBERi" not in result.model_dump_json()
 
     def test_export_rejected_while_awaiting_signature(self):

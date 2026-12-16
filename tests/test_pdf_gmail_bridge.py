@@ -15,7 +15,7 @@ from models.pdf_forms import GmailAttachmentSource, GmailDraftDestination
 from services import pdf_gmail_bridge as bridge
 from services._gmail_fake import backend
 from services.gmail_svc import GmailAttachmentTooLargeError
-from services.pdf_ports import deliver_to_destination, resolve_source
+from services.pdf_ports import ExportContext, deliver_to_destination, resolve_source
 from tests.test_template import TestTemplate
 
 _PDF = b"%PDF-1.7 bridge-test"
@@ -241,7 +241,13 @@ class TestGmailDraftDestination(TestTemplate):
             bridge, "gmail_add_attachment", return_value=added
         ) as add_mock:
             result = deliver_to_destination(
-                "u1", GmailDraftDestination(draft_id="d1"), "nda-signed.pdf", _PDF
+                "u1",
+                GmailDraftDestination(draft_id="d1"),
+                "nda-signed.pdf",
+                _PDF,
+                ExportContext(
+                    doc_id="doc", original_filename="nda.pdf", original_size=10
+                ),
             )
         sent = add_mock.call_args.args[0]
         assert sent.draft_id == "d1"

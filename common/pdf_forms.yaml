@@ -14,6 +14,14 @@ render_max_pages: 4
 # Age (hours) after which unexported document sessions may be swept.
 session_ttl_hours: 72
 
+# pdf_open {type: url}: total download timeout and redirects followed (each
+# hop is re-checked; private/loopback/link-local targets are refused).
+url_fetch_timeout_seconds: 15
+url_fetch_max_redirects: 3
+
+# pdf_export {type: download, mode: url}: lifetime of the signed link.
+download_url_ttl_minutes: 15
+
 # Server-held sealing certificate (platform seal, DocuSign-style).
 # Leave paths null in dev: a self-signed cert is generated once and cached
 # under dev_cert_dir. Production should point these at a real key pair.

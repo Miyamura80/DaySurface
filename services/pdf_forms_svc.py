@@ -49,7 +49,7 @@ from services.pdf_documents_repo import (
 )
 from services.pdf_edit_engine import apply_ops
 from services.pdf_inspect import inspect_pdf
-from services.pdf_ports import deliver_to_destination, resolve_source
+from services.pdf_ports import ExportContext, deliver_to_destination, resolve_source
 from services.pdf_render import render_pages
 from services.pdf_signing import rects_overlap
 
@@ -111,7 +111,9 @@ def _document_warnings(inspection) -> list[str]:
     name="pdf_open",
     description=(
         "Open a PDF into a server-side editing session and return everything "
-        "needed to plan edits: a doc_id handle, the fillable form-field "
+        "needed to plan edits. source: {type:'gmail_attachment', message_id, "
+        "attachment_id}, {type:'url', url} (public https), or {type:'upload', "
+        "filename, data_base64}. Returns a doc_id handle, the fillable form-field "
         "inventory (name, type, current value, page, rect), and - for flat "
         "PDFs without form fields - the existing text layout with coordinates "
         "for anchoring text overlays. The PDF bytes stay server-side; every "
@@ -138,7 +140,8 @@ def pdf_open(input: PdfOpenInput) -> PdfOpenResult:
         filename=resolved.filename,
         data=resolved.data,
         page_count=inspection.page_count,
-        source_ref=input.source.model_dump(),
+        # Locator only: an upload's bytes are already the session's bytes.
+        source_ref=input.source.model_dump(exclude={"data_base64"}),
     )
     return PdfOpenResult(
         doc_id=doc.doc_id,
@@ -163,7 +166,10 @@ def pdf_open(input: PdfOpenInput) -> PdfOpenResult:
         "{op:'set_field', name, value} fills an AcroForm field (checkbox/"
         "radio/choice values must match the field's options); {op:'add_text', "
         "page, x, y, text, font_size?} stamps a text overlay onto a flat PDF "
-        "at PDF user-space coordinates (origin bottom-left, points). The "
+        "at PDF user-space coordinates (origin bottom-left, points); "
+        "{op:'add_field', kind:'text'|'signature'|'date', name, page, x, y, "
+        "width, height} creates an empty field on a flat PDF (e.g. a "
+        "signature field for pdf_request_signature). The "
         "batch is atomic: any invalid op rejects the whole batch and the "
         "document is unchanged. Pass render_pages (1-based) to get PNG "
         "renders back for verifying placement. Rejected once a signature has "
@@ -434,12 +440,16 @@ def _default_export_filename(original: str, signed: bool) -> str:
 @service(
     name="pdf_export",
     description=(
-        "Deliver a PDF document session to its destination - v1: attach it "
-        "to an existing Gmail draft, server-side (the PDF bytes never enter "
-        "this conversation). Default filename is '{original-stem}-signed.pdf' "
-        "for signed documents, '{original-stem}-filled.pdf' otherwise; "
-        "override with destination.filename. Returns the draft's resulting "
-        "attachment list. Rejected while a signature request is pending."
+        "Deliver a PDF document session. destination {type:'gmail_draft', "
+        "draft_id, replace_original?} attaches it to a Gmail draft "
+        "server-side (bytes never enter this conversation); "
+        "replace_original=true removes the draft's copy of the original file "
+        "so only the new one remains. {type:'download', mode:'url'|'bytes'} "
+        "returns a short-lived signed link (default) or base64 bytes. "
+        "Default filename is '{original-stem}-signed.pdf' for signed "
+        "documents, '{original-stem}-filled.pdf' otherwise; override with "
+        "destination.filename. Rejected while a signing ceremony is in "
+        "progress."
     ),
     input_model=PdfExportInput,
     output_model=PdfExportResult,
@@ -454,7 +464,15 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         doc.filename, signed
     )
     delivery = deliver_to_destination(
-        input.user_id, input.destination, filename, doc.current_bytes
+        input.user_id,
+        input.destination,
+        filename,
+        doc.current_bytes,
+        ExportContext(
+            doc_id=doc.doc_id,
+            original_filename=doc.filename,
+            original_size=len(doc.original_bytes),
+        ),
     )
     update_document(
         input.doc_id,
@@ -463,6 +481,7 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
             "event": "exported",
             "destination_type": input.destination.type,
             "filename": filename,
+            "replaced_attachments": delivery.replaced_attachments,
         },
     )
     return PdfExportResult(
@@ -470,6 +489,11 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         status="signed" if signed else "open",
         filename=filename,
         destination_type=input.destination.type,
-        draft_id=delivery.ref_id,
+        draft_id=delivery.ref_id if input.destination.type == "gmail_draft" else None,
         attachments=delivery.attachments,
+        replaced_attachments=delivery.replaced_attachments,
+        download_url=delivery.download_url,
+        expires_at_utc=delivery.expires_at_utc,
+        data_base64=delivery.data_base64,
+        warnings=delivery.warnings,
     )

@@ -1,9 +1,9 @@
 """Pydantic contracts for the PDF form-filling + user-gated signing tools.
 
 Part of the PDF core (isolation seam): no imports from ``models.gmail``.
-Sources and destinations are discriminated unions on ``type`` - v1 ships the
-Gmail variants only, but new variants (upload, URL, filesystem) slot in
-without touching the tools' signatures. Note for future extraction: the
+Sources (Gmail attachment, upload, URL) and destinations (Gmail draft,
+download) are discriminated unions on ``type``; adapters register per type
+in ``services/pdf_ports.py``. Note for future extraction: the
 Gmail-shaped variants (``GmailAttachmentSource``, ``GmailDraftDestination``)
 live here as pure locator contracts, so pulling the PDF domain out as an
 add-on means excising those two models as well as swapping the bridge.
@@ -59,9 +59,35 @@ class GmailAttachmentSource(BaseModel):
     )
 
 
-# v1 has a single variant; becomes a discriminated union (Field
-# discriminator="type") as soon as a second source type lands.
-PdfSource = GmailAttachmentSource
+class UploadSource(BaseModel):
+    """PDF bytes supplied directly (base64), e.g. by a CLI/API caller.
+
+    Prefer a locator source in chat: these bytes pass through the model's
+    context. Size is capped by pdf_forms.max_document_bytes after decoding.
+    """
+
+    type: Literal["upload"] = "upload"
+    filename: str = Field(min_length=1, max_length=255, description="e.g. 'cert.pdf'")
+    data_base64: str = Field(min_length=1, description="Standard base64 PDF bytes")
+
+
+class UrlSource(BaseModel):
+    """Fetch the PDF server-side from a public https URL.
+
+    Private, loopback and link-local addresses are refused, as are
+    redirects to them; the download is size- and time-capped.
+    """
+
+    type: Literal["url"] = "url"
+    url: str = Field(min_length=9, max_length=2048, description="https:// URL")
+    filename: str | None = Field(
+        default=None, description="Override the filename taken from the URL"
+    )
+
+
+PdfSource = Annotated[
+    GmailAttachmentSource | UploadSource | UrlSource, Field(discriminator="type")
+]
 
 
 class GmailDraftDestination(BaseModel):
@@ -69,6 +95,14 @@ class GmailDraftDestination(BaseModel):
 
     type: Literal["gmail_draft"] = "gmail_draft"
     draft_id: str = Field(min_length=1)
+    replace_original: bool = Field(
+        default=False,
+        description=(
+            "Remove the draft's copy of the original PDF (same filename as the "
+            "opened document) after attaching this one, so the draft carries "
+            "only the signed/filled file"
+        ),
+    )
     filename: str | None = Field(
         default=None,
         description=(
@@ -78,8 +112,24 @@ class GmailDraftDestination(BaseModel):
     )
 
 
-# v1 has a single variant; becomes a discriminated union alongside PdfSource.
-PdfDestination = GmailDraftDestination
+class DownloadDestination(BaseModel):
+    """Hand the PDF back to the caller instead of delivering it somewhere."""
+
+    type: Literal["download"] = "download"
+    mode: Literal["url", "bytes"] = Field(
+        default="url",
+        description=(
+            "url: a signed link that expires (pdf_forms.download_url_ttl_"
+            "minutes) - bytes stay out of the conversation. bytes: base64 in "
+            "the result (CLI/API callers)."
+        ),
+    )
+    filename: str | None = None
+
+
+PdfDestination = Annotated[
+    GmailDraftDestination | DownloadDestination, Field(discriminator="type")
+]
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +279,30 @@ class AddTextOp(BaseModel):
     font_size: float = Field(default=10.0, gt=0, le=72, allow_inf_nan=False)
 
 
-PdfEditOp = Annotated[SetFieldOp | AddTextOp, Field(discriminator="op")]
+class AddFieldOp(BaseModel):
+    """Create an empty form field on a (flat) PDF.
+
+    kind 'signature' makes a signature field to target with
+    pdf_request_signature; 'text' and 'date' make fillable text fields
+    ('date' is a text field labelled as a date). Never fills a value.
+    """
+
+    op: Literal["add_field"] = "add_field"
+    kind: Literal["text", "signature", "date"]
+    name: str = Field(
+        min_length=1,
+        max_length=100,
+        pattern=r"^[A-Za-z0-9_\- ]+$",
+        description="New unique field name (letters, digits, _ - and spaces)",
+    )
+    page: int = Field(ge=1, description="1-based page number")
+    x: float = Field(allow_inf_nan=False, description="Left edge, PDF user space")
+    y: float = Field(allow_inf_nan=False, description="Bottom edge, PDF user space")
+    width: float = Field(gt=0, le=2000, allow_inf_nan=False)
+    height: float = Field(gt=0, le=2000, allow_inf_nan=False)
+
+
+PdfEditOp = Annotated[SetFieldOp | AddTextOp | AddFieldOp, Field(discriminator="op")]
 
 
 class PdfEditInput(BaseModel):
@@ -301,6 +374,11 @@ class PdfDelivery(BaseModel):
 
     ref_id: str | None = None
     attachments: list[PdfExportedAttachment] = Field(default_factory=list)
+    replaced_attachments: list[str] = Field(default_factory=list)
+    download_url: str | None = None
+    expires_at_utc: str | None = None
+    data_base64: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class PdfExportResult(BaseModel):
@@ -315,3 +393,15 @@ class PdfExportResult(BaseModel):
         default_factory=list,
         description="The destination draft's resulting attachment list",
     )
+    replaced_attachments: list[str] = Field(
+        default_factory=list,
+        description="Filenames removed from the draft (replace_original)",
+    )
+    download_url: str | None = Field(
+        default=None, description="Signed link (download, mode='url')"
+    )
+    expires_at_utc: str | None = None
+    data_base64: str | None = Field(
+        default=None, description="PDF bytes (download, mode='bytes' only)"
+    )
+    warnings: list[str] = Field(default_factory=list)

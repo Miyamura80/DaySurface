@@ -36,6 +36,7 @@ from api_server.routes import (
     google_oauth,
     health,
     index,
+    pdf_download,
     services,
     waitlist,
     well_known,
@@ -242,6 +243,7 @@ app.include_router(google_webhooks.router)
 app.include_router(agentic_payments.router)
 app.include_router(ask.router)
 app.include_router(waitlist.router)
+app.include_router(pdf_download.router)
 
 # --- OAuth authorization server for MCP clients ----------------------------
 # Only with MCP_AUTH_MODE=self (api_server/oauth/); a no-op for AuthKit.
