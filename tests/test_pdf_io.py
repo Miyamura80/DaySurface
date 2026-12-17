@@ -48,25 +48,8 @@ from services.pdf.ports import ExportContext, resolve_source
 from services.pdf.sessions_svc import pdf_list_sessions
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
+from tests.pdf_url_mocks import PDF, fake_addrinfo, fake_client
 from tests.test_template import TestTemplate
-
-_PDF = make_flat_pdf()
-
-
-def _addrinfo(*ips: str):
-    def fake(host, port, **_kw):
-        family = socket.AF_INET6 if ":" in ips[0] else socket.AF_INET
-        return [(family, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
-
-    return patch.object(ssrf_guard.socket, "getaddrinfo", side_effect=fake)
-
-
-def _client(handler):
-    return patch.object(
-        sources,
-        "_http_client",
-        lambda deadline: httpx.Client(transport=httpx.MockTransport(handler)),
-    )
 
 
 class TestUploadSource(TestTemplate):
@@ -75,10 +58,10 @@ class TestUploadSource(TestTemplate):
             "u1",
             UploadSource(
                 filename="../../etc/cert.pdf",
-                data_base64=base64.b64encode(_PDF).decode(),
+                data_base64=base64.b64encode(PDF).decode(),
             ),
         )
-        assert resolved.data == _PDF
+        assert resolved.data == PDF
         assert resolved.filename == "cert.pdf"
 
     def test_bad_base64_rejected(self):
@@ -98,15 +81,15 @@ class TestUrlSource(TestTemplate):
             )
             return httpx.Response(
                 200,
-                content=_PDF,
+                content=PDF,
                 headers={"content-disposition": 'attachment; filename="cert.pdf"'},
             )
 
-        with _addrinfo("93.184.216.34"), _client(handler):
+        with fake_addrinfo("93.184.216.34"), fake_client(handler):
             resolved = resolve_source(
                 "u1", UrlSource(url="https://docs.example.com/x/y?id=1")
             )
-        assert resolved.data == _PDF
+        assert resolved.data == PDF
         assert resolved.filename == "cert.pdf"
         assert seen == {
             "url": "https://93.184.216.34/x/y?id=1",
@@ -129,8 +112,8 @@ class TestUrlSource(TestTemplate):
     )
     def test_non_public_addresses_refused(self, ip):
         with (
-            _addrinfo(ip),
-            _client(lambda r: httpx.Response(200, content=_PDF)),
+            fake_addrinfo(ip),
+            fake_client(lambda r: httpx.Response(200, content=PDF)),
             pytest.raises(sources.PdfSourceError, match="non-public"),
         ):
             resolve_source("u1", UrlSource(url="https://internal.example/"))
@@ -145,7 +128,7 @@ class TestUrlSource(TestTemplate):
 
         with (
             patch.object(ssrf_guard.socket, "getaddrinfo", side_effect=addrinfo),
-            _client(handler),
+            fake_client(handler),
             pytest.raises(sources.PdfSourceError, match="non-public"),
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
@@ -157,8 +140,8 @@ class TestUrlSource(TestTemplate):
 
     def test_oversize_body_refused(self):
         with (
-            _addrinfo("93.184.216.34"),
-            _client(lambda r: httpx.Response(200, content=b"x" * 64)),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(lambda r: httpx.Response(200, content=b"x" * 64)),
             patch.object(sources.global_config.pdf_forms, "max_document_bytes", 32),
             pytest.raises(sources.PdfSourceError, match="over the 32-byte"),
         ):
@@ -175,8 +158,8 @@ class TestUrlSource(TestTemplate):
             raise httpx.ReadTimeout("deadline", request=request)
 
         with (
-            _addrinfo("93.184.216.34"),
-            _client(handler),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(handler),
             pytest.raises(sources.PdfSourceError, match="too long"),
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
@@ -184,8 +167,8 @@ class TestUrlSource(TestTemplate):
     def test_redirect_loop_capped(self):
         loop = lambda r: httpx.Response(302, headers={"location": "/again"})  # noqa: E731
         with (
-            _addrinfo("93.184.216.34"),
-            _client(loop),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(loop),
             pytest.raises(sources.PdfSourceError, match="Too many redirects"),
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
@@ -203,7 +186,7 @@ class TestDownloadDestination(PdfSigningTestBase):
         # FR-10: no PDF bytes in an LLM-visible result, whatever is asked.
         with pytest.raises(ValidationError):
             DownloadDestination.model_validate({"type": "download", "mode": "bytes"})
-        opened = self._open(_PDF)
+        opened = self._open(PDF)
         result = self._export(opened.doc_id)
         assert result.download is not None and result.download.url
         assert "JVBERi" not in result.model_dump_json()
@@ -231,12 +214,12 @@ class TestDownloadDestination(PdfSigningTestBase):
         assert client.get(f"/pdf/download/{token}").status_code == 404
 
     def test_forged_and_expired_links_refused(self):
-        opened = self._open(_PDF)
+        opened = self._open(PDF)
         token = download.mint_token(
             doc_id=opened.doc_id,
             user_id="u1",
             filename="a.pdf",
-            data=_PDF,
+            data=PDF,
             expires=dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1),
         )
         client = TestClient(_app())
@@ -246,7 +229,7 @@ class TestDownloadDestination(PdfSigningTestBase):
         assert client.get("/pdf/download/garbage").status_code == 404
 
     def test_link_does_not_reveal_the_user_id(self):
-        opened = self._open(_PDF)
+        opened = self._open(PDF)
         token = self._export(opened.doc_id).download.url.rsplit("/", 1)[-1]
         payload = token.partition(".")[0]
         claims = json.loads(
@@ -257,12 +240,12 @@ class TestDownloadDestination(PdfSigningTestBase):
 
     def test_link_for_another_owner_is_refused(self):
         # A validly signed link whose owner tag is not the document's owner.
-        opened = self._open(_PDF)
+        opened = self._open(PDF)
         token = download.mint_token(
             doc_id=opened.doc_id,
             user_id="someone-else",
             filename="a.pdf",
-            data=_PDF,
+            data=PDF,
             expires=dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5),
         )
         assert TestClient(_app()).get(f"/pdf/download/{token}").status_code == 404

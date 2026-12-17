@@ -206,6 +206,8 @@ def redacted_url(url: str) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return ""
+    if ":" in host:  # IPv6 literal: keep the brackets the URL syntax requires
+        host = f"[{host}]"
     return f"{parts.scheme}://{host}{port}{parts.path}"
 
 

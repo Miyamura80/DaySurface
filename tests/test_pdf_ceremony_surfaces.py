@@ -342,6 +342,7 @@ class TestElicitationEndings(CeremonyTestBase):
         doc = repo.load_document(opened.doc_id, "u1")
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert doc.signers_completed == 1
+        assert result.ceremony_id == doc.ceremony_id  # still open: say which one
 
     def test_signed_elsewhere_reports_signed(self):
         opened = self._open(make_share_certificate_pdf())

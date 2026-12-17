@@ -10,11 +10,14 @@ errors.
 import asyncio
 import base64
 import gzip
+import io
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject, RectangleObject
 
 from api_server.routes.pdf_download import _content_disposition
 from db.models.pdf_documents import PdfDocument
@@ -43,7 +46,7 @@ from tests.pdf_fixtures import (
     make_flat_pdf,
     make_share_certificate_pdf,
 )
-from tests.test_pdf_io import _PDF, _addrinfo, _client
+from tests.pdf_url_mocks import PDF, fake_addrinfo, fake_client
 
 
 def _at(page: int, x: float, y: float) -> SignaturePlacement:
@@ -88,6 +91,27 @@ class TestPlanStampsMustFit(CeremonyTestBase):
         with pytest.raises(PdfSignatureRequestError, match="run off page 1"):
             self._request_plan(doc_id, signer)
         assert repo.load_document(doc_id, "u1").status == repo.PDF_STATUS_OPEN
+
+    def test_offset_page_uses_absolute_bounds(self):
+        # A page whose box starts at x=100: a stamp at x=410 ends at 610,
+        # inside the right edge (700) though past the page's width (600).
+        reader = PdfReader(io.BytesIO(make_flat_pdf()))
+        writer = PdfWriter(clone_from=reader)
+        writer.pages[0][NameObject("/MediaBox")] = RectangleObject([100, 0, 700, 800])
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        doc_id = self._open(buffer.getvalue()).doc_id
+        with pytest.raises(PdfSignatureRequestError, match="outside page 1"):
+            self._request_plan(
+                doc_id, [SignerSpec(role="signer", placement=_at(1, 50, 300))]
+            )
+        self._request_plan(
+            doc_id, [SignerSpec(role="signer", placement=_at(1, 410, 300))]
+        )
+        assert (
+            repo.load_document(doc_id, "u1").status
+            == repo.PDF_STATUS_AWAITING_SIGNATURE
+        )
 
     def test_an_already_signed_field_is_refused(self):
         doc_id = self._open(make_acroform_pdf(signed_sig_field=True)).doc_id
@@ -174,6 +198,10 @@ class TestStaleViewsNeverAsk(CeremonyTestBase):
 
 
 class TestSourcesKeepSecretsOut(CeremonyTestBase):
+    def test_redacted_url_keeps_ipv6_brackets(self):
+        url = "https://user:pw@[2001:db8::1]:8443/a.pdf?X-Sig=secret#p"
+        assert sources.redacted_url(url) == "https://[2001:db8::1]:8443/a.pdf"
+
     def test_decoded_upload_over_the_cap_is_refused(self):
         data = base64.b64encode(b"%PDF-" + b"x" * 40).decode()
         with (
@@ -199,8 +227,8 @@ class TestSourcesKeepSecretsOut(CeremonyTestBase):
             )
 
         with (
-            _addrinfo("93.184.216.34"),
-            _client(handler),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(handler),
             pytest.raises(sources.PdfSourceError, match="compressed"),
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a.pdf"))
@@ -216,8 +244,8 @@ class TestSourcesKeepSecretsOut(CeremonyTestBase):
             raise httpx.ConnectError("connect to 10.0.0.7:443 failed", request=request)
 
         with (
-            _addrinfo("93.184.216.34"),
-            _client(handler),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(handler),
             pytest.raises(sources.PdfSourceError) as caught,
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a.pdf"))
@@ -225,8 +253,8 @@ class TestSourcesKeepSecretsOut(CeremonyTestBase):
 
     def test_stored_url_drops_its_query_token(self):
         with (
-            _addrinfo("93.184.216.34"),
-            _client(lambda r: httpx.Response(200, content=_PDF)),
+            fake_addrinfo("93.184.216.34"),
+            fake_client(lambda r: httpx.Response(200, content=PDF)),
         ):
             opened = forms_svc.pdf_open(
                 PdfOpenInput(

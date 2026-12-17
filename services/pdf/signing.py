@@ -361,8 +361,10 @@ def apply_stamp_and_audit(
     writer = PdfWriter(clone_from=reader)
     target = writer.pages[min(page_no, len(writer.pages)) - 1]
     overlay = build_text_overlay_page(
-        float(target.mediabox.width),
-        float(target.mediabox.height),
+        # Absolute extent: placements use absolute coordinates, and an
+        # offset page box would otherwise leave part of the stamp outside.
+        float(target.mediabox.right),
+        float(target.mediabox.top),
         {"/MyMCPSigF1": "/Helvetica-Oblique", "/MyMCPSigF2": "/Helvetica"},
         _stamp_content(x, y, typed_name, meta_lines),
     )

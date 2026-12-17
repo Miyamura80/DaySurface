@@ -204,6 +204,7 @@ class _Ceremony:
             status="awaiting_user_signature",
             guidance=text,
             signers=plan.progress(doc.signers_completed),
+            ceremony_id=doc.ceremony_id,
         )
 
     async def _answer(

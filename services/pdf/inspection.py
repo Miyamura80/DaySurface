@@ -119,6 +119,25 @@ def _has_xfa(reader: PdfReader) -> bool:
     return "/XFA" in acroform.get_object()
 
 
+def page_bounds(data: bytes) -> list[tuple[float, float, float, float]]:
+    """Each page's visible area (CropBox) in absolute PDF coordinates.
+
+    Placements use absolute coordinates, and a page's origin need not be
+    (0, 0), so a width/height check alone misjudges pages with an offset box.
+    """
+    reader = PdfReader(io.BytesIO(data))
+    _ensure_decrypted(reader)
+    return [
+        (
+            float(p.cropbox.left),
+            float(p.cropbox.bottom),
+            float(p.cropbox.right),
+            float(p.cropbox.top),
+        )
+        for p in reader.pages
+    ]
+
+
 def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspection:
     """Read a PDF's geometry, AcroForm inventory and (for flat PDFs) text layout."""
     ensure_pdf_magic(data)
