@@ -138,6 +138,19 @@ type Highlight = { key: string; rect: number[]; label: string; active: boolean }
 
 /** Stamp footprints to outline on a page: the current signer's "Sign here"
  *  plus dimmed boxes for signers still to come. */
+// Who the signed badge names: every signer in order, with the last one taken
+// from the final sign result (the loaded document predates that signature).
+export function signedNames(steps: SignerStep[], lastSignedBy?: string | null): string[] {
+  const names = steps.map((s) => s.signed_by).filter((n): n is string => !!n);
+  if (lastSignedBy && !names.includes(lastSignedBy)) names.push(lastSignedBy);
+  return names;
+}
+
+export function listNames(names: string[]): string {
+  if (names.length <= 2) return names.join(" and ");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 export function highlightsFor(doc: SignerDocument | null, pageNo: number): Highlight[] {
   if (!doc) return [];
   const steps = doc.signers ?? [];

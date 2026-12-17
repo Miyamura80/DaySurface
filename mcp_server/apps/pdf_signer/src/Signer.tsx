@@ -18,6 +18,8 @@ import {
   type McpAppLike,
   type RenderedPage,
   type SignerDocument,
+  listNames,
+  signedNames,
 } from "./document";
 import { styles } from "./styles";
 
@@ -131,6 +133,11 @@ export function Signer({
   const multi = steps.length > 1;
   const signedCount = steps.filter((s) => s.status === "signed").length;
   const ceremonyId = doc?.ceremony_id ?? null;
+  const signerNames = multi
+    ? signedNames(steps, outcome?.signed_by)
+    : outcome?.signed_by
+      ? [outcome.signed_by]
+      : [];
   const canSign =
     current !== null &&
     ceremonyId !== null &&
@@ -256,7 +263,7 @@ export function Signer({
         <span style={styles.filename}>{doc?.filename}</span>
         {phase === "signed" && outcome ? (
           <span style={styles.signedBadge} data-testid="signed-badge">
-            ✓ Signed{outcome.signed_by ? ` by ${outcome.signed_by}` : ""}
+            ✓ Signed{signerNames.length ? ` by ${listNames(signerNames)}` : ""}
             {outcome.signed_at_utc ? ` · ${outcome.signed_at_utc}` : ""}
           </span>
         ) : phase === "cancelled" ? (

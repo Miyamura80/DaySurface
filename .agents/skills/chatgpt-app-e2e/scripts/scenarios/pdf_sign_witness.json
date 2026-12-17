@@ -81,7 +81,7 @@
       "text": "Sign document"
     },
     "expect_dom_contains": [
-      "Signed by Wanda Witness"
+      "Signed by Ada Director and Wanda Witness"
     ],
     "expect_selectors": [
       "img[alt='Page 1']"

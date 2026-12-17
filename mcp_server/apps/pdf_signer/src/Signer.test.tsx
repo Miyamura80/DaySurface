@@ -289,6 +289,10 @@ describe("Director then witness ceremony", () => {
     expect(signBtn).toBeEnabled();
     fireEvent.click(signBtn);
     await waitFor(() => expect(screen.getByTestId("signed-badge")).toBeInTheDocument());
+    // The badge names both signers, not just the last one.
+    expect(screen.getByTestId("signed-badge")).toHaveTextContent(
+      "Signed by Eito Miyamura and Jane Witness"
+    );
 
     const signCalls = app.calls.filter((c) => c.name === "pdf_signer.sign");
     expect(signCalls[0].arguments).toEqual({

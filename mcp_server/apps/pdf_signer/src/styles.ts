@@ -6,7 +6,8 @@ export const styles: Record<string, React.CSSProperties> = {
   shell: {
     display: "flex",
     flexDirection: "column",
-    height: "100vh",
+    // No viewport height: ext-apps reports the content height to the host, so
+    // a 100vh shell would only ever report the slot it was first given.
     fontFamily: "system-ui, -apple-system, sans-serif",
     background: "#f5f5f5",
     color: "#1f1f1f",
@@ -15,7 +16,7 @@ export const styles: Record<string, React.CSSProperties> = {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    height: "100vh",
+    minHeight: 180,
     color: "#5f6368",
     fontFamily: "system-ui, sans-serif",
   },
@@ -54,7 +55,8 @@ export const styles: Record<string, React.CSSProperties> = {
     padding: "3px 10px",
   },
   pagesScroller: {
-    flex: 1,
+    // A fixed cap so the host grows the frame to fit the form under it.
+    maxHeight: 440,
     overflow: "auto",
     display: "flex",
     flexDirection: "column",
