@@ -22,7 +22,7 @@ from pypdf.generic import (
     TextStringObject,
 )
 
-from services.pdf_overlay import type1_font
+from services.pdf.overlay import type1_font
 
 PAGE_WIDTH = 612.0
 PAGE_HEIGHT = 792.0

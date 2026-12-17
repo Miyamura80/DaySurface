@@ -17,8 +17,8 @@ from models.pdf_sessions import (
     PdfSessionSummary,
 )
 from services import service
-from services.pdf_ceremony import plan_of, wording
-from services.pdf_documents_repo import list_documents
+from services.pdf.ceremony import plan_of, wording
+from services.pdf.repo import list_documents
 
 
 def _describe_source(ref: dict[str, Any] | None) -> str | None:

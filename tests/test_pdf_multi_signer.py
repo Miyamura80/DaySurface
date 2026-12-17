@@ -20,15 +20,15 @@ from models.pdf_signing import (
     SignerFields,
     SignerSpec,
 )
-from services import pdf_documents_repo as repo
-from services.pdf_ceremony import (
+from services.pdf import repo
+from services.pdf.ceremony import (
     PdfSignatureRequestError,
     PdfSignerStepError,
     cancel_ceremony,
     plan_of,
     steps,
 )
-from services.pdf_forms_svc import (
+from services.pdf.forms_svc import (
     PdfDocumentLockedError,
     PdfExportStateError,
     pdf_edit,
@@ -55,7 +55,7 @@ def _seal_status(data: bytes):
     from pyhanko.sign.validation import validate_pdf_signature  # noqa: PLC0415
     from pyhanko_certvalidator import ValidationContext  # noqa: PLC0415
 
-    from services.pdf_signing import sealing_cert_paths  # noqa: PLC0415
+    from services.pdf.signing import sealing_cert_paths  # noqa: PLC0415
 
     cert_path, _ = sealing_cert_paths()
     vc = ValidationContext(
@@ -98,9 +98,13 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         info = PdfReader(io.BytesIO(data)).metadata or {}
         audit = json.loads(info["/MyMCPSignatureAudit"])
         assert [s["role"] for s in audit["signers"]] == ["director", "witness"]
-        assert audit["signers"][1]["witness_present_confirmed"] is True
-        assert audit["signers"][1]["address"] == ADDRESS
-        assert DIRECTOR in audit["signers"][1]["witness_statement"]
+        assert "witness" not in audit["signers"][0]
+        attestation = audit["signers"][1]["witness"]
+        assert attestation["present_confirmed"] is True
+        assert attestation["address"] == ADDRESS
+        assert attestation["attests_signer_index"] == 0
+        assert attestation["attests_name"] == DIRECTOR
+        assert DIRECTOR in attestation["statement"]
         assert witness.document_sha256 != director.document_sha256
         import hashlib  # noqa: PLC0415
 
@@ -155,6 +159,12 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
             self._step(doc_id, WITNESS, witness_address=ADDRESS)
         with pytest.raises(PdfSignerStepError, match="address"):
             self._step(doc_id, WITNESS, witness_present=True)
+
+    def test_presence_confirmation_refused_on_a_non_witness_step(self):
+        doc_id = self._open_certificate()
+        with pytest.raises(PdfSignerStepError, match="not a witness"):
+            self._step(doc_id, DIRECTOR, witness_present=True)
+        assert repo.load_document(doc_id, "u1").signers_completed == 0
 
     def test_director_cannot_witness_themselves(self):
         doc_id = self._open_certificate()

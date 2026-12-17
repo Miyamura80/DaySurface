@@ -21,9 +21,10 @@ from models.pdf_forms import (
     PdfExportInput,
 )
 from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
-from services import pdf_documents_repo as repo
-from services import pdf_forms_svc, pdf_signing
-from services.pdf_forms_svc import (
+from services.pdf import forms_svc as pdf_forms_svc
+from services.pdf import repo
+from services.pdf import signing as pdf_signing
+from services.pdf.forms_svc import (
     PdfExportStateError,
     pdf_export,
     pdf_request_signature,

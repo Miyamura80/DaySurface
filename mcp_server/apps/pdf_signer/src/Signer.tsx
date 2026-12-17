@@ -156,7 +156,7 @@ export function Signer({
           consent,
           ...(current ? { signer_index: current.index } : {}),
           ...(isWitness
-            ? { witness_address: address.trim(), witness_present: present }
+            ? { witness: { address: address.trim(), present } }
             : {}),
         },
       });

@@ -186,13 +186,23 @@ class WitnessInput(BaseModel):
     )
 
 
+class WitnessAttestation(BaseModel):
+    """What a witness step adds to the audit: who they attest, and how."""
+
+    attests_signer_index: int
+    attests_name: str
+    statement: str = Field(description="The presence statement the witness confirmed")
+    present_confirmed: Literal[True] = True
+    address: str
+
+
 class SignerAudit(BaseModel):
     """One signer's audit record: stamped, embedded in the PDF, kept in the trail.
 
     Field order is the serialized order. A one-signer legacy ceremony (see
     :attr:`CeremonyPlan.legacy`) leaves ``role``/``label``/
     ``signer_index`` unset, which keeps its record byte-for-byte the
-    pre-multi-party format.
+    pre-multi-party format. ``witness`` is set on witness steps only.
     """
 
     typed_name: str
@@ -205,12 +215,7 @@ class SignerAudit(BaseModel):
     role: SignerRole | None = None
     label: str | None = None
     signer_index: int | None = None
-    # Witness steps only.
-    address: str | None = None
-    witness_present_confirmed: bool | None = None
-    witness_statement: str | None = None
-    attests_signer_index: int | None = None
-    attests_name: str | None = None
+    witness: WitnessAttestation | None = None
 
     def record(self) -> dict:
         """The stored / embedded form: unset fields are left out."""
@@ -347,6 +352,12 @@ class CeremonyPlan(BaseModel):
             )
         return out
 
+    def with_signed(self, index: int, audit: SignerAudit) -> CeremonyPlan:
+        """A copy of the plan with signer ``index``'s signature recorded."""
+        entries = list(self.entries)
+        entries[index] = entries[index].model_copy(update={"signed": audit})
+        return self.model_copy(update={"entries": entries})
+
     def reset(self) -> CeremonyPlan:
         """The same plan with every signature discarded (cancel path)."""
         return CeremonyPlan(
@@ -397,7 +408,7 @@ class PdfSignerDocument(BaseModel):
     status: PdfDocStatus
     page_count: int
     # Every signer's stamp footprint; stamp geometry has one owner
-    # (services/pdf_signing.py).
+    # (services/pdf/signing.py).
     signers: list[SignerStamp] = Field(default_factory=list)
     current_signer: int | None = Field(
         default=None, description="Index of the signer whose turn it is"

@@ -106,7 +106,9 @@ signature". Pass `signers` instead of `placement`, in signing order:
   signature otherwise.
 - Every stamp shows the role, typed name, UTC time and the SHA-256 prefix of
   the document as that signer saw it (so the witness's hash covers the
-  director's stamp). The PDF's embedded audit lists all signers.
+  director's stamp). The PDF's embedded audit lists all signers; a witness's
+  record adds a `witness` object with their address, the presence statement
+  they confirmed, and which signer they attest.
 - The document stays `awaiting_signature` for the whole ceremony - `pdf_edit`
   and `pdf_export` are refused until the last signer finishes - and the
   PAdES seal is applied **once**, at the end, into the first signer's

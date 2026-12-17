@@ -11,9 +11,10 @@ import pytest
 from pydantic import ValidationError
 
 from models.pdf_signing import SignaturePlacement
-from services import pdf_ceremony, pdf_signing
-from services import pdf_documents_repo as repo
-from services.pdf_ceremony import PdfSignatureRequestError
+from services.pdf import ceremony as pdf_ceremony
+from services.pdf import repo
+from services.pdf import signing as pdf_signing
+from services.pdf.ceremony import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
 
@@ -204,7 +205,7 @@ class TestPerformSigning(PdfSigningTestBase):
         # document carrying an existing signature (gap-2 detection works on
         # real pyHanko signatures, not just synthetic /V dicts). Field-based
         # placement signs the USER'S chosen field, not a separate seal field.
-        from services.pdf_inspect import inspect_pdf  # noqa: PLC0415 - test-local
+        from services.pdf.inspection import inspect_pdf  # noqa: PLC0415 - test-local
 
         doc_id = self._open_awaiting()
         doc, _ = self._sign(doc_id)
@@ -214,7 +215,7 @@ class TestPerformSigning(PdfSigningTestBase):
     def test_coordinate_placement_seals_platform_field(self):
         # Flat PDFs have no signature field to sign into; the seal creates
         # the platform field.
-        from services.pdf_inspect import inspect_pdf  # noqa: PLC0415 - test-local
+        from services.pdf.inspection import inspect_pdf  # noqa: PLC0415 - test-local
 
         opened = self._open(make_flat_pdf())
         self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=545.0))

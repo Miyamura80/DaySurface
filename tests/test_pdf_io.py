@@ -19,7 +19,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from api_server.routes import pdf_download as route
-from models.gmail import GmailDraftAttachment, GmailDraftAttachmentsResult
+from models.gmail import (
+    AttachmentUpload,
+    GmailDraftAttachment,
+    GmailDraftAttachmentsResult,
+)
 from models.pdf_forms import (
     AddFieldOp,
     DownloadDestination,
@@ -34,12 +38,13 @@ from models.pdf_forms import (
 from models.pdf_sessions import PdfListSessionsInput
 from models.pdf_signing import SignaturePlacement
 from services import _ssrf_guard as ssrf_guard
+from services import gmail_attachments_svc as attachments_svc
 from services import pdf_gmail_bridge as bridge
-from services.pdf_edit_engine import PdfEditBatchError
-from services.pdf_ext import download, sources
-from services.pdf_ext.sessions_svc import pdf_list_sessions
-from services.pdf_forms_svc import pdf_edit, pdf_export
-from services.pdf_ports import ExportContext, resolve_source
+from services.pdf import download, sources
+from services.pdf.edit_engine import PdfEditBatchError
+from services.pdf.forms_svc import pdf_edit, pdf_export
+from services.pdf.ports import ExportContext, resolve_source
+from services.pdf.sessions_svc import pdf_list_sessions
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
 from tests.test_template import TestTemplate
@@ -257,31 +262,47 @@ def _att(name: str, size: int, att_id: str) -> GmailDraftAttachment:
 
 
 class TestReplaceOriginal(TestTemplate):
-    _CTX = ExportContext(doc_id="d", original_filename="cert.pdf", original_size=100)
+    _CTX = ExportContext(doc_id="d", original_filename="cert.pdf")
 
     def _deliver(self, destination, filename, current):
-        """Run the export against a fake draft holding ``current`` files."""
-        calls = []
+        """Run the real export path against a fake Gmail draft of ``current``."""
+        files = [{"filename": n, "size": z, "attachmentId": i} for n, z, i in current]
+        rebuilds = []
 
-        def swap(*, user_id, draft_id, attachment, pick_removed):
-            files = [
-                {"filename": n, "size": z, "attachment_id": i} for n, z, i in current
-            ]
-            removed = pick_removed(files)
-            kept = [f for f in files if not any(f is r for r in removed)]
-            calls.append(attachment.filename)
-            after = [_att(f["filename"], f["size"], "x") for f in kept]
-            after.append(_att(attachment.filename, 200, "new"))
-            return (
-                GmailDraftAttachmentsResult(draft_id=draft_id, attachments=after),
-                removed,
+        def rebuild(svc, *, draft_id, message_id, parsed, attachment_uploads):
+            del svc, message_id, parsed
+            rebuilds.append([u.filename for u in attachment_uploads])
+            return GmailDraftAttachmentsResult(
+                draft_id=draft_id,
+                attachments=[
+                    _att(u.filename, 1, "new" if u.data_base64 != "kept" else "x")
+                    for u in attachment_uploads
+                ],
             )
 
-        with patch.object(bridge, "swap_draft_attachments", side_effect=swap):
+        def keep(svc, message_id, a):
+            del svc, message_id
+            return AttachmentUpload(
+                filename=a["filename"], mime_type="x", data_base64="kept"
+            )
+
+        with (
+            patch.object(attachments_svc, "_get_gmail_client"),
+            patch.object(
+                attachments_svc,
+                "_load_draft_for_attachment_edit",
+                return_value=({}, "m1"),
+            ),
+            patch.object(attachments_svc, "_current_attachments", return_value=files),
+            patch.object(attachments_svc, "_existing_to_upload", side_effect=keep),
+            patch.object(
+                attachments_svc, "_rebuild_preserving_content", side_effect=rebuild
+            ),
+        ):
             result = bridge._deliver_to_gmail_draft(
                 "u1", destination, filename, b"%PDF-new", self._CTX
             )
-        return result, calls
+        return result, rebuilds
 
     def test_original_replaced_in_one_rebuild(self):
         result, calls = self._deliver(
@@ -289,7 +310,8 @@ class TestReplaceOriginal(TestTemplate):
             "cert-signed.pdf",
             [("cert.pdf", 100, "a"), ("cert.pdf", 100, "b"), ("notes.txt", 5, "c")],
         )
-        assert calls == ["cert-signed.pdf"]  # one draft rebuild, not one per file
+        # One draft rebuild, not one per removed file.
+        assert calls == [["notes.txt", "cert-signed.pdf"]]
         assert result.replaced_attachments == ["cert.pdf", "cert.pdf"]
         assert [a.filename for a in result.attachments] == [
             "notes.txt",

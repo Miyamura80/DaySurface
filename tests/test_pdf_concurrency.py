@@ -21,7 +21,7 @@ from sqlalchemy.orm import sessionmaker
 
 from db.base import Base
 from models.pdf_forms import PdfDocStatus
-from services import pdf_documents_repo as repo
+from services.pdf import repo
 from tests.pdf_fixtures import make_flat_pdf
 from tests.test_template import TestTemplate
 

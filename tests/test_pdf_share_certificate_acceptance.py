@@ -45,10 +45,11 @@ from models.pdf_signing import (
     SignaturePlacement,
     SignerFields,
     SignerSpec,
+    WitnessInput,
 )
 from services.gmail_drafts_svc import gmail_compose, gmail_get_draft
 from services.gmail_messages_svc import gmail_get_attachment
-from services.pdf_forms_svc import (
+from services.pdf.forms_svc import (
     PdfDocumentLockedError,
     PdfExportStateError,
     pdf_edit,
@@ -70,7 +71,7 @@ def _seals(data: bytes):
     from pyhanko.sign.validation import validate_pdf_signature  # noqa: PLC0415
     from pyhanko_certvalidator import ValidationContext  # noqa: PLC0415
 
-    from services.pdf_signing import sealing_cert_paths  # noqa: PLC0415
+    from services.pdf.signing import sealing_cert_paths  # noqa: PLC0415
 
     cert_path, _ = sealing_cert_paths()
     vc = ValidationContext(
@@ -184,8 +185,7 @@ class TestShareCertificateAcceptance(PdfSigningTestBase):
                 consent=True,
                 user_id="u1",
                 signer_index=1,
-                witness_address=ADDRESS,
-                witness_present=True,
+                witness=WitnessInput(address=ADDRESS, present=True),
             )
         )
         assert final.status == "signed"
@@ -231,7 +231,8 @@ class TestShareCertificateAcceptance(PdfSigningTestBase):
         ]
         for record in records:
             assert record["signed_at_utc"] and len(record["document_sha256"]) == 64
-        assert records[1]["witness_present_confirmed"] is True
+        assert records[1]["witness"]["present_confirmed"] is True
+        assert records[1]["witness"]["address"] == ADDRESS
         sigs, statuses = _seals(signed_pdf)
         assert len(sigs) == 1, "exactly one final lock"
         assert statuses[0].intact and statuses[0].valid

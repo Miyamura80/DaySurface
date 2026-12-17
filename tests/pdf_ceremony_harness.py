@@ -7,8 +7,8 @@ from models.pdf_signing import (
     SignerSpec,
     WitnessInput,
 )
-from services.pdf_ceremony import sign_step
-from services.pdf_forms_svc import pdf_request_signature
+from services.pdf.ceremony import sign_step
+from services.pdf.forms_svc import pdf_request_signature
 from tests.pdf_fixtures import make_share_certificate_pdf
 from tests.pdf_harness import PdfSigningTestBase
 

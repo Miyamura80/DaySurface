@@ -37,8 +37,8 @@ from models.pdf_forms import (
     SetFieldOp,
 )
 from services import ModelFacingError
-from services.pdf_inspect import _qualified_name, inspect_pdf
-from services.pdf_overlay import (
+from services.pdf.inspection import _qualified_name, inspect_pdf
+from services.pdf.overlay import (
     build_text_overlay_page,
     escape_pdf_text,
     unencodable_pdf_text,

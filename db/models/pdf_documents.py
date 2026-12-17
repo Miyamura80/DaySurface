@@ -4,7 +4,7 @@ One row per open document. The PDF bytes live here - never in the model's
 context - and every LLM-visible tool operates on the ``doc_id`` handle. The
 ``status`` column carries the signing state machine
 (``open -> awaiting_signature -> signed``); transitions are validated in
-``services/pdf_documents_repo.py``, not here, because the db layer must stay
+``services/pdf/repo.py``, not here, because the db layer must stay
 free of business rules.
 
 Deliberately no foreign keys into Gmail data: the source is an opaque JSON

@@ -16,9 +16,10 @@ from mcp_server.enhancers.pdf_forms import (
 )
 from models.pdf_signing import (
     PdfRequestSignatureInput,
+    WitnessInput,
 )
-from services import pdf_documents_repo as repo
-from services.pdf_forms_svc import (
+from services.pdf import repo
+from services.pdf.forms_svc import (
     pdf_request_signature,
 )
 from tests.pdf_ceremony_harness import (
@@ -66,8 +67,7 @@ class TestCeremonySurfaces(CeremonyTestBase):
                 consent=True,
                 user_id="u1",
                 signer_index=1,
-                witness_address=ADDRESS,
-                witness_present=True,
+                witness=WitnessInput(address=ADDRESS, present=True),
             )
         )
         assert second.status == "signed"

@@ -41,15 +41,15 @@ from models.pdf_signing import (
     WitnessInput,
 )
 from services import ModelFacingError
-from services.pdf_ceremony import (
+from services.pdf.ceremony import (
     PdfSignerStepError,
     cancel_ceremony,
     plan_of,
     sign_step,
     wording,
 )
-from services.pdf_documents_repo import load_document
-from services.pdf_signing import PdfSigningInputError
+from services.pdf.repo import load_document
+from services.pdf.signing import PdfSigningInputError
 
 SIGNER_APP_URI = "ui://daysurface/pdf_signer"
 
@@ -114,23 +114,6 @@ class _ElicitedWitnessSignature(_ElicitedSignature):
         return WitnessInput(address=self.address, present=self.present)
 
 
-_UNAVAILABLE_ELICIT = (
-    "This client advertised elicitation but failed to show the signing "
-    "prompt, so signing is unavailable here. The document is editable again "
-    "(any signatures from this attempt were discarded); the filled PDF can "
-    "be exported with pdf_export and signed elsewhere."
-)
-_DECLINED = (
-    "Signing was declined, so the ceremony was cancelled and any signatures "
-    "already given in it were discarded. The document is editable again; ask "
-    "the user what they'd like to change."
-)
-_FAILED = (
-    "Signing failed part-way, so the ceremony was cancelled and any "
-    "signatures already given in it were discarded. The document is editable "
-    "again; call pdf_request_signature to start over."
-)
-
 # How often one signer may re-enter a step whose inputs were rejected (a
 # witness address that is too long, a name the stamp cannot render, ...)
 # before the ceremony is cancelled. Signatures already given are kept while
@@ -194,7 +177,7 @@ class _Ceremony:
             answer = await self._answer(plan, index, prompt)
             if answer is None:
                 self.cancel("elicitation_declined")
-                return self.result("signing_declined", _DECLINED)
+                return self.result("signing_declined", wording.DECLINED)
             try:
                 # Blocking work (pypdf clone + stamp + RSA seal) off the loop.
                 signed_doc, _ = await asyncio.to_thread(
@@ -217,8 +200,7 @@ class _Ceremony:
             return None
         self.cancel("elicitation_invalid_step")
         return self.result(
-            "signing_declined",
-            f"The signer's inputs were rejected {_STEP_ATTEMPTS} times. {_FAILED}",
+            "signing_declined", wording.retries_exhausted(_STEP_ATTEMPTS)
         )
 
     async def run(self) -> PdfRequestSignatureResult:
@@ -241,29 +223,26 @@ class _Ceremony:
             # Declared-but-broken host (see pdf_signer.sign for the Goose
             # variant), or an accepted answer that does not match the schema.
             self.cancel("elicitation_failed")
-            return self.result("signing_unavailable", _UNAVAILABLE_ELICIT)
+            return self.result("signing_unavailable", wording.ELICITATION_BROKEN)
         except ModelFacingError as exc:
             # A lost step race, a ceremony cancelled elsewhere, a document
             # that expired: the text is written for the model.
             self.cancel("elicitation_step_rejected")
-            return self.result("signing_declined", f"{exc} {_FAILED}")
+            return self.result("signing_declined", wording.failed_because(str(exc)))
         except Exception:  # noqa: BLE001
             # Defensive boundary: letting anything escape would trip the
             # enhancer crash fallback, which replays the "awaiting" result
             # for a document nobody can sign here. Roll back and say so.
             log.exception("pdf signing ceremony failed for {}", self.doc_id)
             self.cancel("elicitation_error")
-            return self.result("signing_unavailable", _FAILED)
+            return self.result("signing_unavailable", wording.FAILED)
 
 
 def _signed_result(doc_id: str, plan: CeremonyPlan) -> PdfRequestSignatureResult:
     return PdfRequestSignatureResult(
         doc_id=doc_id,
         status="signed",
-        guidance=(
-            f"{wording.all_signed(plan)} and the document is sealed. It is now "
-            "immutable; use pdf_export to deliver it."
-        ),
+        guidance=wording.sealed(plan),
         signers=plan.progress(plan.count),
     )
 
@@ -290,10 +269,5 @@ async def pdf_request_signature_enhanced(
     return PdfRequestSignatureResult(
         doc_id=tool.input.doc_id,
         status="signing_unavailable",
-        guidance=(
-            "This client supports neither MCP Apps nor elicitation, so there "
-            "is no way for the user to sign here. Form filling still works: "
-            "the edits are saved and the filled PDF can be exported with "
-            "pdf_export, then signed in a client that supports signing."
-        ),
+        guidance=wording.NO_CHANNEL,
     )

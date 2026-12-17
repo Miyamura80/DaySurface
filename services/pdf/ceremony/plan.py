@@ -17,8 +17,8 @@ from models.pdf_signing import (
     SignerSpec,
 )
 from services import ModelFacingError
-from services.pdf_inspect import PdfInspection, inspect_pdf
-from services.pdf_signing import (
+from services.pdf.inspection import PdfInspection, inspect_pdf
+from services.pdf.signing import (
     DEFAULT_META_LINES,
     PdfPlacementResolutionError,
     rects_overlap,

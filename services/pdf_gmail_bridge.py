@@ -1,16 +1,15 @@
 """Gmail adapters for the PDF ports - the ONLY module importing both sides.
 
-The PDF core (``pdf_forms_svc``, ``pdf_inspect``, ``pdf_render``,
-``pdf_signing``, ``pdf_documents_repo``, ``models.pdf_forms``) knows nothing
-about Gmail; this bridge registers the ``gmail_attachment`` source resolver
+The PDF core (the ``services.pdf`` package and the ``models.pdf_*``
+contracts) knows nothing about Gmail; this bridge registers the ``gmail_attachment`` source resolver
 and the ``gmail_draft`` destination handler against the ports in
-``services/pdf_ports.py`` at import time (``discover_services()`` imports
+``services/pdf/ports.py`` at import time (``discover_services()`` imports
 every ``services.*`` module, so registration happens before any transport
 serves a call).
 
-Extracting the PDF domain as a standalone add-on later = moving the core
-modules out, replacing this one file, and excising the Gmail-shaped locator
-variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
+Extracting the PDF domain as a standalone add-on later = moving the
+``services/pdf/`` package out, replacing this one file, and excising the
+Gmail-shaped locator variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
 ``models/pdf_forms.py``. Enforced by the import-linter contract in
 ``.importlinter``.
 """
@@ -18,7 +17,6 @@ variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,7 +32,7 @@ from models.pdf_forms import (
     PdfExportedAttachment,
 )
 from services import ModelFacingError
-from services.gmail_attachments_svc import swap_draft_attachments
+from services.gmail_attachments_svc import attach_to_draft
 from services.gmail_draft_helpers import _none_if_absent
 from services.gmail_messages_svc import gmail_get_attachment
 from services.gmail_svc import (
@@ -42,7 +40,7 @@ from services.gmail_svc import (
     _get_gmail_client,
     _parse_message_resource,
 )
-from services.pdf_ports import (
+from services.pdf.ports import (
     ExportContext,
     ResolvedPdfSource,
     register_destination_handler,
@@ -206,21 +204,6 @@ def _resolve_gmail_attachment(
     )
 
 
-def _original_copies(
-    ctx: ExportContext,
-) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """Picks the draft's copies of the opened PDF, matched by its filename.
-
-    Runs on the draft's files BEFORE the export is added, so the new file can
-    never be picked even when it reuses the original's name.
-    """
-
-    def pick(current: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [a for a in current if a.get("filename") == ctx.original_filename]
-
-    return pick
-
-
 def _to_exported(att: GmailDraftAttachment) -> PdfExportedAttachment:
     return PdfExportedAttachment(
         filename=att.filename,
@@ -243,34 +226,31 @@ def _deliver_to_gmail_draft(
     draft rebuild that adds the new file, so the draft never ends up with
     both files, or with neither, part-way.
     """
-    result, removed = swap_draft_attachments(
+    attachment = AttachmentInput(
+        filename=filename,
+        mime_type="application/pdf",
+        data_base64=base64.b64encode(data).decode("ascii"),
+    )
+    replaces = ctx.original_filename if destination.replace_original else None
+    result, removed = attach_to_draft(
         user_id=user_id,
         draft_id=destination.draft_id,
-        attachment=AttachmentInput(
-            filename=filename,
-            mime_type="application/pdf",
-            data_base64=base64.b64encode(data).decode("ascii"),
-        ),
-        pick_removed=_original_copies(ctx) if destination.replace_original else _none,
+        attachment=attachment,
+        replaces=replaces,
     )
     warnings: list[str] = []
-    if destination.replace_original and not removed:
+    if replaces and not removed:
         warnings.append(
-            f"replace_original: no attachment named {ctx.original_filename!r} "
-            "was found on the draft to replace; the new file was added "
-            "alongside the existing attachments."
+            f"replace_original: no attachment named {replaces!r} was found on "
+            "the draft to replace; the new file was added alongside the "
+            "existing attachments."
         )
     return PdfDelivery(
         ref_id=result.draft_id,
         attachments=[_to_exported(a) for a in result.attachments],
-        replaced_attachments=[str(a.get("filename")) for a in removed],
+        replaced_attachments=removed,
         warnings=warnings,
     )
-
-
-def _none(current: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    del current
-    return []
 
 
 register_source_resolver("gmail_attachment", _resolve_gmail_attachment)

@@ -40,7 +40,7 @@ from models.pdf_signing import (
     SignerStamp,
     WitnessInput,
 )
-from services.pdf_ceremony import (
+from services.pdf.ceremony import (
     cancel_ceremony,
     plan_of,
     record_declined_confirmation,
@@ -48,8 +48,8 @@ from services.pdf_ceremony import (
     stamp_rect_for,
     wording,
 )
-from services.pdf_documents_repo import load_document
-from services.pdf_signing import validate_ceremony
+from services.pdf.repo import load_document
+from services.pdf.signing import validate_ceremony
 
 _APP_META = {"ui": {"visibility": ["app"]}}
 
@@ -114,8 +114,7 @@ async def sign(
     consent: bool = False,
     user_id: str = "",
     signer_index: int | None = None,
-    witness_address: str | None = None,
-    witness_present: bool = False,
+    witness: WitnessInput | None = None,
 ) -> PdfSignResult:
     uid = guard_user_id(user_id)
     # Enforcement order per US-007: state first, ceremony inputs second,
@@ -170,10 +169,7 @@ async def sign(
             return PdfSignResult(
                 doc_id=doc_id,
                 status="declined",
-                message=(
-                    "Signing was not confirmed in the host dialog. The "
-                    "document is still awaiting signature."
-                ),
+                message=wording.HOST_CONFIRM_DECLINED,
             )
         confirmed = result is not None
     # Blocking work (pypdf clone + stamp + RSA seal) off the event loop.
@@ -186,9 +182,7 @@ async def sign(
         channel="app",
         confirmed_via_elicitation=confirmed,
         signer_index=signer_index,
-        witness=WitnessInput(address=witness_address or "", present=witness_present)
-        if witness_address is not None or witness_present
-        else None,
+        witness=witness,
     )
     plan = plan_of(signed_doc)
     if signed_doc.status != PdfDocStatus.SIGNED:

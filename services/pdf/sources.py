@@ -35,7 +35,7 @@ from services._ssrf_guard import (
     build_client,
     validate_and_pin,
 )
-from services.pdf_ports import ResolvedPdfSource, register_source_resolver
+from services.pdf.ports import ResolvedPdfSource, register_source_resolver
 
 _FALLBACK_NAME = "document.pdf"
 _DISPOSITION_NAME = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", re.I)

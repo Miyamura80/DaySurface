@@ -1,7 +1,7 @@
 """``GET /pdf/download/{token}``: serve a pdf_export download link.
 
 No login: the HMAC-signed, short-lived token IS the capability (see
-``services/pdf_ext/download.py``). Every failure - forged, expired, stale
+``services/pdf/download.py``). Every failure - forged, expired, stale
 bytes or swept session - answers the same 404 so a token probe learns
 nothing about which documents exist.
 """
@@ -12,8 +12,8 @@ from urllib.parse import quote
 from fastapi import APIRouter
 from fastapi.responses import Response
 
-from services.pdf_documents_repo import PdfDocumentNotFoundError
-from services.pdf_ext.download import PdfDownloadLinkError, open_download
+from services.pdf.download import PdfDownloadLinkError, open_download
+from services.pdf.repo import PdfDocumentNotFoundError
 
 router = APIRouter(tags=["pdf"])
 

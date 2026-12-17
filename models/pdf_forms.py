@@ -3,7 +3,7 @@
 Part of the PDF core (isolation seam): no imports from ``models.gmail``.
 Sources (Gmail attachment, upload, URL) and destinations (Gmail draft,
 download) are discriminated unions on ``type``; adapters register per type
-in ``services/pdf_ports.py``. Note for future extraction: the
+in ``services/pdf/ports.py``. Note for future extraction: the
 Gmail-shaped variants (``GmailAttachmentSource``, ``GmailDraftDestination``)
 live here as pure locator contracts, so pulling the PDF domain out as an
 add-on means excising those two models as well as swapping the bridge.
@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class PdfDocStatus(StrEnum):
     """The document-session state machine's states (single source of truth).
 
-    Transitions are owned by ``services/pdf_documents_repo.py``:
+    Transitions are owned by ``services/pdf/repo.py``:
     open -> awaiting_signature -> signed (terminal), with
     awaiting_signature -> open as the user-cancel path.
     """

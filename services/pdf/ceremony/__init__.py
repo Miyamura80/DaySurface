@@ -13,19 +13,19 @@ session's ``signers`` column and owns every per-plan decision, including
 whether the legacy one-signer stamp and audit format applies.
 """
 
-from services.pdf_ceremony.plan import (
+from services.pdf.ceremony.plan import (
     PdfSignatureRequestError,
     PdfSignerStepError,
     open_ceremony,
     plan_of,
     stamp_rect_for,
 )
-from services.pdf_ceremony.steps import (
+from services.pdf.ceremony.steps import (
     cancel_ceremony,
     record_declined_confirmation,
     sign_step,
 )
-from services.pdf_ceremony.wording import guidance
+from services.pdf.ceremony.wording import guidance
 
 __all__ = [
     "PdfSignatureRequestError",

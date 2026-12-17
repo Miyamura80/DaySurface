@@ -2,7 +2,7 @@
 
 Not a ``@service``: reached only from the app-only ``pdf_signer.sign`` tool
 and the host-elicitation fallback, both human-gated (see
-``services/pdf_signing.py``).
+``services/pdf/signing.py``).
 
 Every step:
 
@@ -28,7 +28,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import textwrap
-from dataclasses import dataclass
 
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import PdfDocStatus, PdfEditOp, SetFieldOp
@@ -36,20 +35,21 @@ from models.pdf_signing import (
     CeremonyPlan,
     PlanEntry,
     SignerAudit,
+    WitnessAttestation,
     WitnessInput,
     witness_statement,
 )
-from services.pdf_ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
-from services.pdf_documents_repo import (
+from services.pdf.ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
+from services.pdf.edit_engine import apply_ops
+from services.pdf.overlay import unencodable_pdf_text
+from services.pdf.repo import (
     CeremonyUpdate,
     PdfCeremonyReplacedError,
     PdfCeremonyStepConflictError,
     load_document,
     update_document,
 )
-from services.pdf_edit_engine import apply_ops
-from services.pdf_overlay import unencodable_pdf_text
-from services.pdf_signing import (
+from services.pdf.signing import (
     SEAL_FIELD_NAME,
     apply_pades_seal,
     apply_stamp_and_audit,
@@ -60,24 +60,14 @@ _ADDRESS_WRAP = 56  # characters per metadata line (6.5pt Helvetica, 200pt)
 _ADDRESS_MAX_CHARS = 300
 
 
-@dataclass(frozen=True)
-class _Attestation:
-    """A checked witness step: who they attest and what gets stamped."""
-
-    attests_index: int
-    attests_name: str
-    address: str
-    stamped_lines: list[str]
-
-
 def _norm(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
 def _check_witness(
     plan: CeremonyPlan, index: int, name: str, given: WitnessInput | None
-) -> _Attestation:
-    """Validate a witness step's inputs against the plan."""
+) -> tuple[WitnessAttestation, list[str]]:
+    """Validate a witness step's inputs; returns the attestation + stamp lines."""
     target = plan.attested(index)
     attested = plan.entries[target].signed if target is not None else None
     if target is None or attested is None:
@@ -114,7 +104,13 @@ def _check_witness(
                 "The witness address is too long to stamp under the signature "
                 f"(max {ADDRESS_MAX_LINES} lines). Shorten it."
             )
-    return _Attestation(target, attested.typed_name, clean, lines)
+    attestation = WitnessAttestation(
+        attests_signer_index=target,
+        attests_name=attested.typed_name,
+        statement=witness_statement(attested.typed_name),
+        address=clean,
+    )
+    return attestation, lines
 
 
 def _fill_fields(data: bytes, entry: PlanEntry, name: str, address: str | None):
@@ -136,8 +132,8 @@ def _meta_lines(
         if plan.legacy
         else f"Signed by {who} ({entry.label}) on {when}"
     ]
-    if audit.attests_name:
-        lines.append(f"Witness to the signature of {audit.attests_name}")
+    if audit.witness is not None:
+        lines.append(f"Witness to the signature of {audit.witness.attests_name}")
         lines.extend(extra)
     lines.append(f"SHA-256 (pre-signature): {audit.document_sha256[:16]}...")
     return lines
@@ -190,11 +186,15 @@ def sign_step(
             f"Signer {signer_index + 1} is not the current signer (signer "
             f"{index + 1}, {entry.label}, signs next)."
         )
-    attestation: _Attestation | None = None
+    attestation: WitnessAttestation | None = None
+    stamped_lines: list[str] = []
     if entry.role == "witness":
-        attestation = _check_witness(plan, index, name, witness)
-    elif witness is not None and witness.address.strip():
-        raise PdfSignerStepError("Only a witness step takes an address.")
+        attestation, stamped_lines = _check_witness(plan, index, name, witness)
+    elif witness is not None and (witness.present or witness.address.strip()):
+        raise PdfSignerStepError(
+            f"Signer {index + 1} ({entry.label}) is not a witness: only a "
+            "witness step takes an address or a presence confirmation."
+        )
 
     tagged = not plan.legacy
     audit = SignerAudit(
@@ -207,28 +207,17 @@ def sign_step(
         role=entry.role if tagged else None,
         label=entry.label if tagged else None,
         signer_index=index if tagged else None,
+        witness=attestation,
     )
-    if attestation is not None:
-        audit = audit.model_copy(
-            update={
-                "address": attestation.address,
-                "witness_present_confirmed": True,
-                "witness_statement": witness_statement(attestation.attests_name),
-                "attests_signer_index": attestation.attests_index,
-                "attests_name": attestation.attests_name,
-            }
-        )
     data = _fill_fields(
         doc.current_bytes, entry, name, attestation.address if attestation else None
     )
-    entry.signed = audit
+    plan = plan.with_signed(index, audit)
     data = apply_stamp_and_audit(
         data,
         entry.placement,
         name,
-        _meta_lines(
-            plan, entry, audit, attestation.stamped_lines if attestation else []
-        ),
+        _meta_lines(plan, entry, audit, stamped_lines),
         _info_audit(plan, index),
     )
     last = plan.is_last(index)

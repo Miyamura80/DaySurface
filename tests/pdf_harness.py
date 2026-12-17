@@ -24,9 +24,10 @@ from common import global_config
 from db.base import Base
 from models.pdf_forms import GmailAttachmentSource, PdfOpenInput
 from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
-from services import pdf_ceremony, pdf_forms_svc
-from services import pdf_documents_repo as repo
-from services.pdf_ports import ResolvedPdfSource
+from services.pdf import ceremony as pdf_ceremony
+from services.pdf import forms_svc as pdf_forms_svc
+from services.pdf import repo
+from services.pdf.ports import ResolvedPdfSource
 from tests.pdf_fixtures import make_acroform_pdf
 from tests.test_template import TestTemplate
 

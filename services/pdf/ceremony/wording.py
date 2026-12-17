@@ -1,8 +1,9 @@
-"""Every sentence the ceremony shows about its steps, in one place.
+"""Every sentence the ceremony shows about its steps and outcomes, in one place.
 
 The app tools, the elicitation fallback, ``pdf_request_signature`` and
 ``pdf_list_sessions`` all describe the same "signer i of n, who, is this the
-last one" facts; they pick a phrasing here instead of rebuilding it.
+last one, how did it end" facts; they pick a phrasing here instead of
+rebuilding it.
 """
 
 from __future__ import annotations
@@ -116,3 +117,50 @@ def status_line(plan: CeremonyPlan, completed: int) -> str | None:
     if not plan.is_single:
         text += f" ({completed} of {plan.count} signed)"
     return text
+
+
+def sealed(plan: CeremonyPlan) -> str:
+    """Model guidance once the last signer has signed."""
+    return (
+        f"{all_signed(plan)} and the document is sealed. It is now immutable; "
+        "use pdf_export to deliver it."
+    )
+
+
+# How a ceremony ended without a seal. Every one of these follows a rollback,
+# so each says the document is editable again.
+ELICITATION_BROKEN = (
+    "This client advertised elicitation but failed to show the signing "
+    "prompt, so signing is unavailable here. The document is editable again "
+    "(any signatures from this attempt were discarded); the filled PDF can "
+    "be exported with pdf_export and signed elsewhere."
+)
+DECLINED = (
+    "Signing was declined, so the ceremony was cancelled and any signatures "
+    "already given in it were discarded. The document is editable again; ask "
+    "the user what they'd like to change."
+)
+FAILED = (
+    "Signing failed part-way, so the ceremony was cancelled and any "
+    "signatures already given in it were discarded. The document is editable "
+    "again; call pdf_request_signature to start over."
+)
+NO_CHANNEL = (
+    "This client supports neither MCP Apps nor elicitation, so there is no "
+    "way for the user to sign here. Form filling still works: the edits are "
+    "saved and the filled PDF can be exported with pdf_export, then signed "
+    "in a client that supports signing."
+)
+HOST_CONFIRM_DECLINED = (
+    "Signing was not confirmed in the host dialog. The document is still "
+    "awaiting signature."
+)
+
+
+def failed_because(reason: str) -> str:
+    """FAILED, led by the reason the step was rejected."""
+    return f"{reason} {FAILED}"
+
+
+def retries_exhausted(attempts: int) -> str:
+    return failed_because(f"The signer's inputs were rejected {attempts} times.")

@@ -1,7 +1,7 @@
 """LLM-visible PDF tools: open, edit, request-signature, export.
 
 Part of the PDF core (isolation seam): no Gmail imports. Sources and
-destinations resolve through the ports in ``services/pdf_ports.py``; the
+destinations resolve through the ports in ``services/pdf/ports.py``; the
 Gmail adapters live in ``services/pdf_gmail_bridge.py``.
 
 Security invariant: no service in this module (or anywhere LLM-visible)
@@ -32,13 +32,17 @@ from models.pdf_signing import (
     PdfRequestSignatureResult,
 )
 from services import ModelFacingError, service
-from services.pdf_ceremony import (
+from services.pdf.ceremony import (
     PdfSignatureRequestError,
     guidance,
     open_ceremony,
     plan_of,
 )
-from services.pdf_documents_repo import (
+from services.pdf.edit_engine import apply_ops
+from services.pdf.inspection import inspect_pdf
+from services.pdf.ports import ExportContext, deliver_to_destination, resolve_source
+from services.pdf.render import render_pages
+from services.pdf.repo import (
     CeremonyUpdate,
     PdfInvalidTransitionError,
     create_document,
@@ -46,10 +50,6 @@ from services.pdf_documents_repo import (
     sweep_expired_documents,
     update_document,
 )
-from services.pdf_edit_engine import apply_ops
-from services.pdf_inspect import inspect_pdf
-from services.pdf_ports import ExportContext, deliver_to_destination, resolve_source
-from services.pdf_render import render_pages
 
 
 class PdfEditSignedSourceError(ModelFacingError):
@@ -346,7 +346,6 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         ExportContext(
             doc_id=doc.doc_id,
             original_filename=doc.filename,
-            original_size=len(doc.original_bytes),
         ),
     )
     update_document(

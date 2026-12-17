@@ -4,7 +4,7 @@ Part of the PDF core (isolation seam): no Gmail imports.
 
 This module holds the signing PRIMITIVES (ceremony predicate, stamp
 geometry and drawing, PAdES seal, sealing certificate);
-``services/pdf_ceremony.py`` runs them once per signer. Neither is a
+``services/pdf/ceremony/`` runs them once per signer. Neither is a
 ``@service``: both are reached only from the app-only ``pdf_signer.sign``
 tool and the host-elicitation fallback, which are human-gated. The state
 machine is the hard guarantee: a step is refused unless the document is
@@ -44,13 +44,13 @@ from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import PdfDocStatus
 from models.pdf_signing import SignaturePlacement
 from services import ModelFacingError
-from services.pdf_documents_repo import update_document
-from services.pdf_inspect import inspect_pdf
-from services.pdf_overlay import (
+from services.pdf.inspection import inspect_pdf
+from services.pdf.overlay import (
     build_text_overlay_page,
     escape_pdf_text,
     unencodable_pdf_text,
 )
+from services.pdf.repo import update_document
 
 SEAL_FIELD_NAME = "MyMCP-Seal"
 _AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
@@ -361,7 +361,7 @@ def apply_pades_seal(data: bytes, field_name: str) -> bytes:
     created fresh - for coordinate placements on flat PDFs.
 
     Synchronous and blocking (pyHanko's sync API owns its own event loop
-    internally) - async callers must run :func:`services.pdf_ceremony.sign_step` via
+    internally) - async callers must run :func:`services.pdf.ceremony.sign_step` via
     ``asyncio.to_thread``, never directly on the event loop.
     """
     # Deliberate local imports: pyHanko pulls in a large dependency tree

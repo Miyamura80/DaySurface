@@ -15,7 +15,7 @@ from models.pdf_forms import GmailAttachmentSource, GmailDraftDestination
 from services import pdf_gmail_bridge as bridge
 from services._gmail_fake import backend
 from services.gmail_svc import GmailAttachmentTooLargeError
-from services.pdf_ports import ExportContext, deliver_to_destination, resolve_source
+from services.pdf.ports import ExportContext, deliver_to_destination, resolve_source
 from tests.test_template import TestTemplate
 
 _PDF = b"%PDF-1.7 bridge-test"
@@ -238,16 +238,14 @@ class TestGmailDraftDestination(TestTemplate):
             ],
         )
         with patch.object(
-            bridge, "swap_draft_attachments", return_value=(added, [])
+            bridge, "attach_to_draft", return_value=(added, [])
         ) as add_mock:
             result = deliver_to_destination(
                 "u1",
                 GmailDraftDestination(draft_id="d1"),
                 "nda-signed.pdf",
                 _PDF,
-                ExportContext(
-                    doc_id="doc", original_filename="nda.pdf", original_size=10
-                ),
+                ExportContext(doc_id="doc", original_filename="nda.pdf"),
             )
         kwargs = add_mock.call_args.kwargs
         assert kwargs["draft_id"] == "d1"
@@ -255,8 +253,8 @@ class TestGmailDraftDestination(TestTemplate):
         assert sent.filename == "nda-signed.pdf"
         assert sent.mime_type == "application/pdf"
         assert base64.b64decode(sent.data_base64) == _PDF
-        # Without replace_original nothing on the draft is picked for removal.
-        assert kwargs["pick_removed"]([{"filename": "nda.pdf"}]) == []
+        # Without replace_original nothing on the draft is replaced.
+        assert kwargs["replaces"] is None
         assert result.ref_id == "d1"
         # message_id (an internal Gmail detail) is not forwarded; no bytes either.
         assert len(result.attachments) == 1

@@ -20,9 +20,9 @@ from services._gmail_retry import GmailRateLimitedError
 from services.gmail_reply_svc import DuplicateReplyError
 from services.gmail_svc import GmailNotConnectedError
 from services.image_proxy import ImageFetchError
-from services.pdf_documents_repo import PdfDocumentNotFoundError
-from services.pdf_inspect import PdfCorruptError
-from services.pdf_ports import PdfPortNotRegisteredError
+from services.pdf.inspection import PdfCorruptError
+from services.pdf.ports import PdfPortNotRegisteredError
+from services.pdf.repo import PdfDocumentNotFoundError
 from src.utils.current_user import reset_current_user, set_current_user
 from tests.test_template import TestTemplate
 

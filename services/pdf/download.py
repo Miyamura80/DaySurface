@@ -22,8 +22,8 @@ from common import global_config
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import DownloadDestination, PdfDelivery, PdfDownload
 from services import ModelFacingError
-from services.pdf_documents_repo import load_document
-from services.pdf_ports import ExportContext, register_destination_handler
+from services.pdf.ports import ExportContext, register_destination_handler
+from services.pdf.repo import load_document
 
 DOWNLOAD_PATH = "/pdf/download/"
 

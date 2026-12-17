@@ -294,7 +294,7 @@ describe("Director then witness ceremony", () => {
     });
     expect(signCalls[1].arguments).toEqual({
       doc_id: DOC.doc_id, typed_name: "Jane Witness", consent: true, signer_index: 1,
-      witness_address: "1 Example Street, London", witness_present: true,
+      witness: { address: "1 Example Street, London", present: true },
     });
   });
 

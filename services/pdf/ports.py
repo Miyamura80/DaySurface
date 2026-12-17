@@ -5,7 +5,7 @@ declares two ports here - source resolution (``pdf_open``) and export
 delivery (``pdf_export``) - and adapters register themselves per ``type``
 discriminator at import time. ``services/pdf_gmail_bridge.py`` is the only
 module wiring the Gmail side in (provider-free adapters - upload, url,
-download - live in ``services/pdf_ext/``); extracting the PDF domain as a standalone
+download - live in ``services/pdf/``); extracting the PDF domain as a standalone
 add-on later means swapping that one adapter module.
 
 ``services.discover_services()`` imports every ``services.*`` module, so all
@@ -35,7 +35,6 @@ class ExportContext:
 
     doc_id: str
     original_filename: str
-    original_size: int
 
 
 # Adapters receive (user_id, source_model) and return the fetched bytes.
