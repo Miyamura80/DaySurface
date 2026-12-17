@@ -68,6 +68,10 @@ export function Signer({
   // still awaiting, so stale pages can never render under a newer doc/sign
   // target (the user must only ever sign what they are looking at).
   const loadGeneration = useRef(0);
+  // The ceremony and signer the inputs were typed for. A reload that lands on
+  // a different one clears them, so one signer's name and consent can never be
+  // submitted as the next signer's (e.g. after another view signed a step).
+  const inputsFor = useRef<string | null>(null);
 
   const loadDocument = useCallback(
     async (docId: string) => {
@@ -87,6 +91,14 @@ export function Signer({
         }
         const rendered = await renderAllPages(data.data_base64);
         if (stale()) return;
+        const stepKey = `${data.ceremony_id ?? ""}:${data.current_signer ?? ""}`;
+        if (inputsFor.current !== null && inputsFor.current !== stepKey) {
+          setTypedName("");
+          setConsent(false);
+          setAddress("");
+          setPresent(false);
+        }
+        inputsFor.current = stepKey;
         setDoc(data);
         loadedDocId.current = data.doc_id;
         setPages(rendered);

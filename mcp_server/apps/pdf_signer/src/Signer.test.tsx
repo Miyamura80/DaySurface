@@ -316,6 +316,35 @@ describe("Director then witness ceremony", () => {
     expect(highlightsFor(DOC as SignerDocument, 1)[0].label).toBe("Sign here");
   });
 
+  it("a refused cancel that reloads onto the next signer clears the inputs", async () => {
+    // Another view signed step 0 meanwhile: this view's cancel is refused and
+    // the reload lands on step 1, which must not inherit step 0's name/consent.
+    const docs = [CERT_STEP0, CERT_STEP1];
+    const app = makeApp();
+    app.callServerTool = vi.fn(async (args) => {
+      app.calls.push(args);
+      if (args.name === "pdf_signer.get_document") return { structuredContent: docs.shift() };
+      return { structuredContent: { status: "awaiting_user_signature" } };
+    });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2")
+    );
+    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+      target: { value: "Eito Miyamura" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
+    );
+    expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
+    expect(screen.getByLabelText(/constitutes my electronic signature/)).not.toBeChecked();
+  });
+
   it("cancel after a signature asks in-app, then discards", async () => {
     const confirmSpy = vi.spyOn(window, "confirm");
     const app = makeApp({ "pdf_signer.get_document": { structuredContent: CERT_STEP1 } });
