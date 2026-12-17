@@ -225,8 +225,16 @@ iframe after it renders, exercising a **user-initiated** server round-trip (the
 ```
 
 `fill` and `check` are both optional and are applied together before the click
-(`pdf_sign_ceremony` uses both - a typed name plus a consent box). `click` takes
-either a `"selector"` or a `"text"` substring.
+(`pdf_sign_ceremony` uses both - a typed name plus a consent box). Each takes one
+spec or a list of them (`pdf_sign_witness` fills a name and an address and ticks
+two boxes). `click` takes either a `"selector"` or a `"text"` substring.
+
+For a flow with several screens, `interact.before` is a list of earlier legs, run
+in order before the main one. Each has its own `fill` / `check` / `click` and must
+re-render its own `expect_dom_contains` before the next leg starts; the screen it
+produced is saved as `shot_<name>_leg<N>.png`, and `before_legs` in
+`pw_result_<name>.json` records what each matched. `pdf_sign_witness` uses one
+leg for the director, then the main leg is the witness on the same screen.
 
 The iframe's `callServerTool` goes **app → host → `/mcp` directly, bypassing the
 model**, so this round-trip need not appear in the session rollout - the re-rendered
@@ -416,6 +424,7 @@ For the same reason the driver sets no emulated viewport on the host window.
 | `scenarios/gmail_list_drafts.json` | the model drafts an email via `gmail_compose` (composer iframe renders), then calls the headless `gmail_list_drafts`; `round_trip` grades the list call, so an `isError` result fails, and `result_contains` requires the listed draft. The fake rejects any parameter the real Gmail method lacks (`services/_gmail_fake/params.py`), which is what makes the old `metadataHeaders` crash visible here. `shot_<name>.final.png` captures the finished chat |
 | `scenarios/pdf_sign_render.json` | `pdf_request_signature` → assert the `pdf_signer` app renders the awaiting-signature state |
 | `scenarios/pdf_sign_ceremony.json` | type the legal name, tick consent, click "Sign document" → assert "Signed by …" plus both rendered page images |
+| `scenarios/pdf_sign_witness.json` | director then witness on one screen: the model requests two ordered signers; leg 0 types the director's name and signs, then the witness types name + address, confirms presence and signs -> assert "Signed by" the witness. `shot_<name>_leg0.png` is the witness's turn |
 | `scenarios/pdf_sign_cancel.json` | same render, click "Cancel" → assert the ceremony aborts with "Signing cancelled" |
 | `seed_pdf_doc.py` | per-scenario seed for the pdf scenarios (the `seed` key); inserts the `e2e-nda-doc` fixture |
 

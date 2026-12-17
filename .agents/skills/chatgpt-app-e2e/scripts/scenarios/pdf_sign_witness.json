@@ -1,0 +1,90 @@
+{
+  "seed": "seed_pdf_doc.py",
+  "prompt": "in daysurface, the NDA I already opened (doc_id e2e-nda-doc) must be signed by me as director and then by a witness who is here with me. Director signs at page 1 x=140 y=545, witness at page 1 x=140 y=420",
+  "plan": [
+    {
+      "match": "pdf_request_signature",
+      "args": {
+        "doc_id": "e2e-nda-doc",
+        "signers": [
+          {
+            "role": "director",
+            "label": "Director",
+            "placement": {
+              "page": 1,
+              "x": 140.0,
+              "y": 545.0
+            }
+          },
+          {
+            "role": "witness",
+            "label": "Witness",
+            "placement": {
+              "page": 1,
+              "x": 140.0,
+              "y": 420.0
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "app_uri": "ui://daysurface/pdf_signer",
+  "expect": {
+    "tool_called": "pdf_request_signature",
+    "round_trip": true,
+    "app_rendered": true,
+    "dom_contains": [
+      "nda.pdf",
+      "Signer 1 of 2"
+    ],
+    "interaction_rendered": true
+  },
+  "interact": {
+    "before": [
+      {
+        "fill": {
+          "selector": "#sign-as",
+          "value": "Ada Director"
+        },
+        "check": {
+          "selector": "input[type=checkbox]"
+        },
+        "click": {
+          "selector": "button:has-text('Sign as')"
+        },
+        "expect_dom_contains": [
+          "Signer 2 of 2",
+          "physically present"
+        ]
+      }
+    ],
+    "fill": [
+      {
+        "selector": "#sign-as",
+        "value": "Wanda Witness"
+      },
+      {
+        "selector": "#witness-address",
+        "value": "1 High Street, London"
+      }
+    ],
+    "check": [
+      {
+        "selector": "[data-testid=witness-present]"
+      },
+      {
+        "selector": "input[type=checkbox]:not([data-testid])"
+      }
+    ],
+    "click": {
+      "text": "Sign document"
+    },
+    "expect_dom_contains": [
+      "Signed by Wanda Witness"
+    ],
+    "expect_selectors": [
+      "img[alt='Page 1']"
+    ]
+  }
+}

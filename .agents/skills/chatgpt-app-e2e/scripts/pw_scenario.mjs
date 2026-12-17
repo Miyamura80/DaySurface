@@ -51,6 +51,13 @@ const log = (...a) => console.log("[scenario]", ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const interact = sc.interact || null;
+// Optional earlier legs, run in order before the main one: each applies its own
+// inputs, clicks, and must re-render its own expected text before the next leg
+// starts. pdf_sign_witness uses one: the director signs, then the main leg is
+// the witness on the same screen.
+const beforeLegs = (interact && interact.before) || [];
+// `fill` and `check` each take one spec or a list of them.
+const asList = (x) => (x ? (Array.isArray(x) ? x : [x]) : []);
 const wantI = (interact && interact.expect_dom_contains) || [];
 // Optional CSS-selector assertions for post-interaction DOM that plain text
 // can't see (e.g. an <img src="data:image/..."> painted after a fetch).
@@ -61,6 +68,8 @@ const result = {
   // the proof of a USER-initiated round-trip: the iframe called /mcp through the
   // host (bypassing the model) and the returned data re-rendered into the DOM.
   interacted: interact ? false : null, interact_matched: [], interact_missing: wantI,
+  // One entry per `interact.before` leg: what it matched, and whether it clicked.
+  before_legs: [],
   interact_sel_matched: [], interact_sel_missing: wantSel,
   // Input-plumbing diagnostics for the interact leg. `after` is what the inputs
   // held once applied; `before_click` is what they held when re-read at click
@@ -156,28 +165,28 @@ async function liveFrame(frame) {
 // plumbing failure instead of clicking a control it can't enable.
 async function applyInputs(frame, interact) {
   let via = null;
-  if (interact.fill) {
-    const el = frame.locator(interact.fill.selector).first();
+  for (const f of asList(interact.fill)) {
+    const el = frame.locator(f.selector).first();
     await el.waitFor({ state: "visible", timeout: 6000 });
-    await el.fill(interact.fill.value, { timeout: 6000 })
+    await el.fill(f.value, { timeout: 6000 })
       .catch((e) => log("fill threw:", e.message.split("\n")[0]));
-    via = "fill";
-    if ((await el.inputValue().catch(() => "")) !== interact.fill.value) {
+    if (via === null) via = "fill";
+    if ((await el.inputValue().catch(() => "")) !== f.value) {
       await el.evaluate((node, v) => {
         if (!(node instanceof HTMLInputElement) && !(node instanceof HTMLTextAreaElement))
           throw new Error(`fill selector matched <${node.tagName.toLowerCase()}>, not a text control`);
         const proto = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value").set.call(node, v);
         node.dispatchEvent(new Event("input", { bubbles: true }));
-      }, interact.fill.value);
+      }, f.value);
       via = "native-setter";
     }
   }
-  if (interact.check) {
+  for (const c of asList(interact.check)) {
     // The host auto-resizes the iframe while pages render, so a coordinate-based
     // click can land stale; fall back to a DOM-dispatched click, which fires the
     // same change event React listens to.
-    const box = frame.locator(interact.check.selector).first();
+    const box = frame.locator(c.selector).first();
     await box.check({ timeout: 6000, force: true }).catch(() => box.evaluate((el) => el.click()));
   }
   const got = await readInputs(frame, interact);
@@ -188,18 +197,59 @@ async function applyInputs(frame, interact) {
 // Read back what the declared inputs currently hold. Kept separate from
 // applyInputs so the value observed at click time can be RECORDED before any
 // repair overwrites it - otherwise "the app remounted and reset its state" is
-// indistinguishable from "the value never landed".
+// indistinguishable from "the value never landed". A single spec reads back as
+// a single value; a list reads back as a list.
 async function readInputs(frame, interact) {
   const got = {};
-  if (interact.fill)
-    got.fill = await frame.locator(interact.fill.selector).first().inputValue().catch(() => null);
-  if (interact.check)
-    got.check = await frame.locator(interact.check.selector).first().isChecked().catch(() => null);
+  const one = (spec, vals) => (Array.isArray(spec) ? vals : vals[0]);
+  if (interact.fill) {
+    const vals = [];
+    for (const f of asList(interact.fill))
+      vals.push(await frame.locator(f.selector).first().inputValue().catch(() => null));
+    got.fill = one(interact.fill, vals);
+  }
+  if (interact.check) {
+    const vals = [];
+    for (const c of asList(interact.check))
+      vals.push(await frame.locator(c.selector).first().isChecked().catch(() => null));
+    got.check = one(interact.check, vals);
+  }
   return got;
 }
 
 const satisfied = (got, interact) =>
-  (!interact.fill || got.fill === interact.fill.value) && (!interact.check || got.check === true);
+  asList(interact.fill).every((f, i) => asList(got.fill)[i] === f.value) &&
+  asList(interact.check).every((_, i) => asList(got.check)[i] === true);
+
+// Drive one `interact.before` leg to completion: inputs, click, then wait for
+// the leg's own expected text. Throws if any of that fails, so the main leg
+// never runs on a screen the earlier step didn't produce.
+async function runBeforeLeg(frame, leg, idx, win, snap) {
+  const rec = { leg: idx, inputs: null, clicked: false, matched: [], missing: leg.expect_dom_contains || [] };
+  result.before_legs.push(rec);
+  frame = await liveFrame(frame);
+  if (leg.fill || leg.check) rec.inputs = (await applyInputs(frame, leg)).values;
+  frame = await liveFrame(frame);
+  const btn = leg.click.selector
+    ? frame.locator(leg.click.selector).first()
+    : frame.getByText(leg.click.text, { exact: false }).first();
+  rec.clicked = await btn.click({ timeout: 6000 }).then(() => true)
+    .catch(() => btn.click({ timeout: 6000, force: true }).then(() => true).catch(() => false));
+  const want = leg.expect_dom_contains || [];
+  for (let i = 0; i < 40; i++) {
+    frame = await liveFrame(frame);
+    const body = await frame.locator("body").innerText({ timeout: 2000 }).catch(() => "");
+    rec.matched = want.filter((t) => body.includes(t));
+    rec.missing = want.filter((t) => !body.includes(t));
+    if (!rec.missing.length) break;
+    await win.waitForTimeout(700);
+  }
+  log(`before leg ${idx}: clicked=${rec.clicked} matched [${rec.matched}] missing [${rec.missing}]`);
+  if (!rec.clicked || rec.missing.length) throw new Error(`before leg ${idx} did not re-render`);
+  // Evidence for the screen this leg produced, e.g. the witness's turn.
+  if (shot) await snap(shot.replace(/\.png$/, `_leg${idx}.png`)).catch(() => {});
+  return frame;
+}
 
 // The app is single-instance: a leftover renderer or helper from the previous
 // scenario keeps the profile lock, so a new launch hands off to it and exits with
@@ -378,6 +428,7 @@ try {
     // re-render is proof of a genuine user-initiated round-trip - unfakeable here.
     if (result.rendered && interact) {
       try {
+        for (const [i, leg] of beforeLegs.entries()) frame = await runBeforeLeg(frame, leg, i, win, (p) => ownWin().screenshot({ path: p }));
         if (result.inputs) {
           frame = await liveFrame(frame);
           const applied = await applyInputs(frame, interact);
