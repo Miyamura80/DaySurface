@@ -1,5 +1,8 @@
 """Multi-party PDF signing: signer plan, step counter, pre-ceremony bytes.
 
+Backfills a one-signer plan for rows that already had a signature requested
+(``placement`` set), so every reader can rely on ``signers`` alone.
+
 Revision ID: 020
 Revises: 019
 Create Date: 2026-12-16
@@ -27,6 +30,46 @@ def upgrade() -> None:
     op.add_column(
         "pdf_documents", sa.Column("presign_bytes", sa.LargeBinary(), nullable=True)
     )
+    _backfill_legacy_plans()
+
+
+def _legacy_signed(audit: list | None) -> dict | None:
+    """The audit record of a legacy row's completed signature, if any."""
+    for event in reversed(audit or []):
+        if isinstance(event, dict) and event.get("event") == "signed":
+            return {k: v for k, v in event.items() if k != "event"}
+    return None
+
+
+def _backfill_legacy_plans() -> None:
+    docs = sa.table(
+        "pdf_documents",
+        sa.column("doc_id", sa.String),
+        sa.column("status", sa.String),
+        sa.column("placement", sa.JSON),
+        sa.column("audit", sa.JSON),
+        sa.column("signers", sa.JSON),
+        sa.column("signers_completed", sa.Integer),
+    )
+    conn = op.get_bind()
+    rows = conn.execute(
+        sa.select(docs.c.doc_id, docs.c.status, docs.c.placement, docs.c.audit).where(
+            docs.c.placement.is_not(None)
+        )
+    ).all()
+    for doc_id, status, placement, audit in rows:
+        signed = _legacy_signed(audit) if status == "signed" else None
+        entry = {"role": "signer", "label": "Signer", "placement": placement}
+        if signed:
+            entry["signed"] = signed
+        conn.execute(
+            docs.update()
+            .where(docs.c.doc_id == doc_id)
+            .values(
+                signers=[entry],
+                signers_completed=1 if status == "signed" else 0,
+            )
+        )
 
 
 def downgrade() -> None:

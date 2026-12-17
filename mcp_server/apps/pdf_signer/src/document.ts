@@ -47,10 +47,9 @@ export type SignerDocument = {
   filename: string;
   status: "open" | "awaiting_signature" | "signed";
   page_count: number;
-  stamp_page?: number | null;
-  // Exact stamp footprint [x0, y0, x1, y1] in PDF user space, resolved
-  // server-side so the highlight and the real stamp share one geometry.
-  stamp_rect?: number[] | null;
+  // Every signer with their exact stamp footprint [x0, y0, x1, y1] in PDF
+  // user space, resolved server-side so the highlight and the real stamp
+  // share one geometry.
   signers?: SignerStep[];
   current_signer?: number | null;
   data_base64: string;
@@ -135,16 +134,10 @@ export async function renderAllPages(dataBase64: string): Promise<RenderedPage[]
 type Highlight = { key: string; rect: number[]; label: string; active: boolean };
 
 /** Stamp footprints to outline on a page: the current signer's "Sign here"
- *  plus dimmed boxes for signers still to come. Older servers send only the
- *  flat stamp_page/stamp_rect, which is treated as the single current one. */
+ *  plus dimmed boxes for signers still to come. */
 export function highlightsFor(doc: SignerDocument | null, pageNo: number): Highlight[] {
   if (!doc) return [];
   const steps = doc.signers ?? [];
-  if (steps.length === 0) {
-    return doc.stamp_page === pageNo && doc.stamp_rect?.length === 4
-      ? [{ key: "stamp", rect: doc.stamp_rect, label: "Sign here", active: true }]
-      : [];
-  }
   const multi = steps.length > 1;
   return steps
     .filter((s) => s.status !== "signed" && s.stamp_page === pageNo && s.stamp_rect.length === 4)

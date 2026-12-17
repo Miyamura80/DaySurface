@@ -18,14 +18,14 @@ variants (``GmailAttachmentSource`` / ``GmailDraftDestination``) from
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from models.gmail import (
     AttachmentInput,
-    GmailAddAttachmentInput,
+    GmailDraftAttachment,
     GmailGetAttachmentInput,
-    GmailRemoveAttachmentInput,
 )
 from models.pdf_forms import (
     GmailAttachmentSource,
@@ -34,10 +34,7 @@ from models.pdf_forms import (
     PdfExportedAttachment,
 )
 from services import ModelFacingError
-from services.gmail_attachments_svc import (
-    gmail_add_attachment,
-    gmail_remove_attachment,
-)
+from services.gmail_attachments_svc import swap_draft_attachments
 from services.gmail_draft_helpers import _none_if_absent
 from services.gmail_messages_svc import gmail_get_attachment
 from services.gmail_svc import (
@@ -209,20 +206,28 @@ def _resolve_gmail_attachment(
     )
 
 
-def _replace_targets(
-    attachments: list[PdfExportedAttachment], new_filename: str, ctx: ExportContext
-) -> list[PdfExportedAttachment]:
-    """The draft's copies of the original PDF, never the file just added.
+def _original_copies(
+    ctx: ExportContext,
+) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Picks the draft's copies of the opened PDF, matched by its filename.
 
-    Matched by the opened document's filename. When the export reuses that
-    filename, the original size tells the copies apart; a same-size clash
-    replaces nothing rather than guessing.
+    Runs on the draft's files BEFORE the export is added, so the new file can
+    never be picked even when it reuses the original's name.
     """
-    named = [a for a in attachments if a.filename == ctx.original_filename]
-    if new_filename != ctx.original_filename:
-        return named
-    by_size = [a for a in named if a.size == ctx.original_size]
-    return by_size if len(by_size) < len(named) else []
+
+    def pick(current: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [a for a in current if a.get("filename") == ctx.original_filename]
+
+    return pick
+
+
+def _to_exported(att: GmailDraftAttachment) -> PdfExportedAttachment:
+    return PdfExportedAttachment(
+        filename=att.filename,
+        mime_type=att.mime_type,
+        size=att.size,
+        attachment_id=att.attachment_id,
+    )
 
 
 def _deliver_to_gmail_draft(
@@ -232,67 +237,40 @@ def _deliver_to_gmail_draft(
     data: bytes,
     ctx: ExportContext,
 ) -> PdfDelivery:
-    """Attach the exported PDF to a Gmail draft via the existing service.
+    """Attach the exported PDF to a Gmail draft.
 
-    ``replace_original`` removes the original's copies only AFTER the new
-    file is attached, so a failure part-way never leaves the draft with
-    neither file.
+    With ``replace_original`` the original's copies are dropped in the same
+    draft rebuild that adds the new file, so the draft never ends up with
+    both files, or with neither, part-way.
     """
-    result = gmail_add_attachment(
-        GmailAddAttachmentInput(
-            user_id=user_id,
-            draft_id=destination.draft_id,
-            attachment=AttachmentInput(
-                filename=filename,
-                mime_type="application/pdf",
-                data_base64=base64.b64encode(data).decode("ascii"),
-            ),
-        )
+    result, removed = swap_draft_attachments(
+        user_id=user_id,
+        draft_id=destination.draft_id,
+        attachment=AttachmentInput(
+            filename=filename,
+            mime_type="application/pdf",
+            data_base64=base64.b64encode(data).decode("ascii"),
+        ),
+        pick_removed=_original_copies(ctx) if destination.replace_original else _none,
     )
-    attachments = [
-        PdfExportedAttachment(
-            filename=a.filename,
-            mime_type=a.mime_type,
-            size=a.size,
-            attachment_id=a.attachment_id,
-        )
-        for a in result.attachments
-    ]
-    replaced: list[str] = []
     warnings: list[str] = []
-    if destination.replace_original:
-        targets = _replace_targets(attachments, filename, ctx)
-        if not targets:
-            warnings.append(
-                f"replace_original: no attachment named "
-                f"{ctx.original_filename!r} was found on the draft to replace "
-                "(or it could not be told apart from the new file); the new "
-                "file was added alongside the existing attachments."
-            )
-        for target in targets:
-            after = gmail_remove_attachment(
-                GmailRemoveAttachmentInput(
-                    user_id=user_id,
-                    draft_id=destination.draft_id,
-                    attachment_id=target.attachment_id or "",
-                )
-            )
-            replaced.append(target.filename or "")
-            attachments = [
-                PdfExportedAttachment(
-                    filename=a.filename,
-                    mime_type=a.mime_type,
-                    size=a.size,
-                    attachment_id=a.attachment_id,
-                )
-                for a in after.attachments
-            ]
+    if destination.replace_original and not removed:
+        warnings.append(
+            f"replace_original: no attachment named {ctx.original_filename!r} "
+            "was found on the draft to replace; the new file was added "
+            "alongside the existing attachments."
+        )
     return PdfDelivery(
         ref_id=result.draft_id,
-        attachments=attachments,
-        replaced_attachments=replaced,
+        attachments=[_to_exported(a) for a in result.attachments],
+        replaced_attachments=[str(a.get("filename")) for a in removed],
         warnings=warnings,
     )
+
+
+def _none(current: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    del current
+    return []
 
 
 register_source_resolver("gmail_attachment", _resolve_gmail_attachment)

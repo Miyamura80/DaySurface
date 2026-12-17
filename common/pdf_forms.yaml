@@ -14,7 +14,7 @@ render_max_pages: 4
 # Age (hours) after which unexported document sessions may be swept.
 session_ttl_hours: 72
 
-# pdf_open {type: url}: total download timeout and redirects followed (each
+# pdf_open {type: url}: deadline for the whole download, and redirects followed (each
 # hop is re-checked; private/loopback/link-local targets are refused).
 url_fetch_timeout_seconds: 15
 url_fetch_max_redirects: 3

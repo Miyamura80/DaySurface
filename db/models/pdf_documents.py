@@ -41,8 +41,9 @@ class PdfDocument(Base):
     # Requested signature placement, recorded by pdf_request_signature.
     placement: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Ordered signing plan for the ceremony (role, label, placement, fields,
-    # and each signer's completed audit record). NULL on legacy rows, which
-    # fall back to ``placement`` as a single signer.
+    # and each signer's completed audit record), as CeremonyPlan.dump().
+    # NULL until a signature is requested; migration 020 backfilled rows
+    # that only had ``placement``.
     signers: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # How many signers have completed; the compare-and-set key for each
     # ceremony step (status stays awaiting_signature between steps).

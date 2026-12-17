@@ -397,7 +397,7 @@ class PdfFormsConfig(BaseModel):
         default=15.0,
         gt=0,
         le=120,
-        description="Total timeout for pdf_open's url source download.",
+        description="Deadline for the whole pdf_open url download, redirects included.",
     )
     url_fetch_max_redirects: int = Field(
         default=3,

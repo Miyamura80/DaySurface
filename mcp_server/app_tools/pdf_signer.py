@@ -39,14 +39,7 @@ from models.pdf_signing import (
     PdfSignResult,
     SignerStamp,
 )
-from services.pdf_ceremony import (
-    abort_signing,
-    plan_of,
-    progress,
-    sign_step,
-    stamp_rect_for,
-    witness_statement_for,
-)
+from services.pdf_ceremony import abort_signing, plan_of, sign_step, stamp_rect_for
 from services.pdf_documents_repo import load_document
 from services.pdf_signing import validate_ceremony
 
@@ -63,31 +56,27 @@ def get_document(doc_id: str, user_id: str = "") -> PdfSignerDocument:
     doc = load_document(doc_id, uid)
     signers: list[SignerStamp] = []
     current: int | None = None
-    if doc.placement is not None or doc.signers:
+    if doc.signers:
         # Every placement resolved to its exact stamp footprint server-side,
         # so the iframe's "Sign here" highlights share one geometry source
         # with the stamp drawing itself.
         plan = plan_of(doc)
-        completed = doc.signers_completed or 0
-        current = completed if completed < len(plan) else None
-        for row in progress(plan, completed):
-            page, rect = stamp_rect_for(doc.current_bytes, plan[row.index])
+        current = plan.current(doc.signers_completed)
+        for row in plan.progress(doc.signers_completed):
+            page, rect = stamp_rect_for(doc.current_bytes, plan.entries[row.index])
             signers.append(
                 SignerStamp(
                     **row.model_dump(),
                     stamp_page=page,
                     stamp_rect=rect,
-                    witness_statement=witness_statement_for(plan, row.index),
+                    witness_statement=plan.witness_statement_for(row.index),
                 )
             )
-    active = signers[current] if current is not None else None
     return PdfSignerDocument(
         doc_id=doc.doc_id,
         filename=doc.filename,
         status=PdfDocStatus(doc.status),
         page_count=doc.page_count,
-        stamp_page=active.stamp_page if active else None,
-        stamp_rect=active.stamp_rect if active else None,
         signers=signers,
         current_signer=current,
         data_base64=base64.b64encode(doc.current_bytes).decode("ascii"),
@@ -194,46 +183,45 @@ async def sign(
         witness_present=witness_present,
     )
     if signed_doc.status != PdfDocStatus.SIGNED:
-        nxt = plan_of(signed_doc)[signed_doc.signers_completed]
+        nxt = plan_of(signed_doc).entries[signed_doc.signers_completed]
         return PdfSignResult(
             doc_id=signed_doc.doc_id,
             status="step_signed",
-            signed_by=audit["typed_name"],
-            signed_at_utc=audit["signed_at_utc"],
+            signed_by=audit.typed_name,
+            signed_at_utc=audit.signed_at_utc,
             next_signer=signed_doc.signers_completed,
             message=(
-                f"Signed by {audit['typed_name']}. Next: {nxt['label']} - hand "
+                f"Signed by {audit.typed_name}. Next: {nxt.label} - hand "
                 "them the device to sign in their own name."
             ),
         )
     return PdfSignResult(
         doc_id=signed_doc.doc_id,
         status="signed",
-        signed_by=audit["typed_name"],
-        signed_at_utc=audit["signed_at_utc"],
-        message=f"Signed by {audit['typed_name']} on {audit['signed_at_utc']}.",
+        signed_by=audit.typed_name,
+        signed_at_utc=audit.signed_at_utc,
+        message=f"Signed by {audit.typed_name} on {audit.signed_at_utc}.",
     )
 
 
 def _confirmation_message(doc, name: str) -> str:
     """Host-dialog text for the current step (the last step also seals)."""
     plan = plan_of(doc)
-    index = doc.signers_completed or 0
-    if len(plan) == 1:
+    index = plan.current(doc.signers_completed)
+    if plan.is_single or index is None:
         return (
             f"Sign '{doc.filename}' as \"{name}\"? This applies your "
             "electronic signature and seals the document - it cannot be "
             "edited afterwards."
         )
-    label = plan[index]["label"] if index < len(plan) else "Signer"
     tail = (
         "This is the last signature: the document is then sealed and cannot be edited."
-        if index >= len(plan) - 1
+        if plan.is_last(index)
         else "The next signer signs after you."
     )
     return (
-        f"Sign '{doc.filename}' as \"{name}\" ({label}, signer {index + 1} "
-        f"of {len(plan)})? {tail}"
+        f"Sign '{doc.filename}' as \"{name}\" ({plan.entries[index].label}, "
+        f"signer {index + 1} of {plan.count})? {tail}"
     )
 
 

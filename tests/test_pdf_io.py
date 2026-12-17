@@ -10,6 +10,7 @@
 import base64
 import datetime as dt
 import socket
+import time
 from typing import Literal
 from unittest.mock import patch
 
@@ -25,13 +26,13 @@ from models.pdf_forms import (
     GmailDraftDestination,
     PdfDocStatus,
     PdfEditInput,
-    PdfExportedAttachment,
     PdfExportInput,
     SetFieldOp,
     UploadSource,
     UrlSource,
 )
 from models.pdf_signing import PdfListSessionsInput, SignaturePlacement
+from services import _ssrf_guard as ssrf_guard
 from services import pdf_gmail_bridge as bridge
 from services.pdf_edit_engine import PdfEditBatchError
 from services.pdf_ext import download, sources
@@ -46,18 +47,18 @@ _PDF = make_flat_pdf()
 
 
 def _addrinfo(*ips: str):
-    def fake(host, port, type=0):  # noqa: A002 - mirrors socket.getaddrinfo
+    def fake(host, port, **_kw):
         family = socket.AF_INET6 if ":" in ips[0] else socket.AF_INET
         return [(family, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
 
-    return patch.object(sources.socket, "getaddrinfo", side_effect=fake)
+    return patch.object(ssrf_guard.socket, "getaddrinfo", side_effect=fake)
 
 
 def _client(handler):
     return patch.object(
         sources,
         "_http_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        lambda deadline: httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
 
@@ -108,7 +109,16 @@ class TestUrlSource(TestTemplate):
 
     @pytest.mark.parametrize(
         "ip",
-        ["127.0.0.1", "10.0.0.5", "169.254.169.254", "100.64.0.1", "::1", "fd00::1"],
+        [
+            "127.0.0.1",
+            "10.0.0.5",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "64:ff9b::7f00:1",  # NAT64 form of 127.0.0.1
+            "2002:7f00:1::1",  # 6to4 form of 127.0.0.1
+        ],
     )
     def test_non_public_addresses_refused(self, ip):
         with (
@@ -122,12 +132,12 @@ class TestUrlSource(TestTemplate):
         def handler(request):
             return httpx.Response(302, headers={"location": "https://evil.example/"})
 
-        def addrinfo(host, port, type=0):  # noqa: A002 - mirrors socket.getaddrinfo
+        def addrinfo(host, port, **_kw):
             ip = "93.184.216.34" if host == "docs.example.com" else "10.1.2.3"
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
 
         with (
-            patch.object(sources.socket, "getaddrinfo", side_effect=addrinfo),
+            patch.object(ssrf_guard.socket, "getaddrinfo", side_effect=addrinfo),
             _client(handler),
             pytest.raises(sources.PdfSourceError, match="non-public"),
         ):
@@ -144,6 +154,21 @@ class TestUrlSource(TestTemplate):
             _client(lambda r: httpx.Response(200, content=b"x" * 64)),
             patch.object(sources.global_config.pdf_forms, "max_document_bytes", 32),
             pytest.raises(sources.PdfSourceError, match="over the 32-byte"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
+
+    def test_client_ignores_env_proxy(self):
+        with sources._http_client(time.monotonic() + 5) as client:
+            assert client.trust_env is False
+
+    def test_slow_server_hits_the_deadline(self):
+        def handler(request):
+            raise httpx.ReadTimeout("deadline", request=request)
+
+        with (
+            _addrinfo("93.184.216.34"),
+            _client(handler),
+            pytest.raises(sources.PdfSourceError, match="too long"),
         ):
             resolve_source("u1", UrlSource(url="https://docs.example.com/a"))
 
@@ -230,66 +255,71 @@ def _att(name: str, size: int, att_id: str) -> GmailDraftAttachment:
 class TestReplaceOriginal(TestTemplate):
     _CTX = ExportContext(doc_id="d", original_filename="cert.pdf", original_size=100)
 
-    def _deliver(self, destination, filename, after_add, after_remove=None):
-        with (
-            patch.object(
-                bridge,
-                "gmail_add_attachment",
-                return_value=GmailDraftAttachmentsResult(
-                    draft_id="d1", attachments=after_add
-                ),
-            ),
-            patch.object(
-                bridge,
-                "gmail_remove_attachment",
-                return_value=GmailDraftAttachmentsResult(
-                    draft_id="d1", attachments=after_remove or []
-                ),
-            ) as remove,
-        ):
+    def _deliver(self, destination, filename, current):
+        """Run the export against a fake draft holding ``current`` files."""
+        calls = []
+
+        def swap(*, user_id, draft_id, attachment, pick_removed):
+            files = [
+                {"filename": n, "size": z, "attachment_id": i} for n, z, i in current
+            ]
+            removed = pick_removed(files)
+            kept = [f for f in files if not any(f is r for r in removed)]
+            calls.append(attachment.filename)
+            after = [_att(f["filename"], f["size"], "x") for f in kept]
+            after.append(_att(attachment.filename, 200, "new"))
+            return (
+                GmailDraftAttachmentsResult(draft_id=draft_id, attachments=after),
+                removed,
+            )
+
+        with patch.object(bridge, "swap_draft_attachments", side_effect=swap):
             result = bridge._deliver_to_gmail_draft(
                 "u1", destination, filename, b"%PDF-new", self._CTX
             )
-        return result, remove
+        return result, calls
 
-    def test_original_removed_after_signed_copy_added(self):
-        result, remove = self._deliver(
+    def test_original_replaced_in_one_rebuild(self):
+        result, calls = self._deliver(
             GmailDraftDestination(draft_id="d1", replace_original=True),
             "cert-signed.pdf",
-            [_att("cert.pdf", 100, "a-old"), _att("cert-signed.pdf", 200, "a-new")],
-            [_att("cert-signed.pdf", 200, "a-new2")],
+            [("cert.pdf", 100, "a"), ("cert.pdf", 100, "b"), ("notes.txt", 5, "c")],
         )
-        assert remove.call_args.args[0].attachment_id == "a-old"
-        assert result.replaced_attachments == ["cert.pdf"]
-        assert [a.filename for a in result.attachments] == ["cert-signed.pdf"]
+        assert calls == ["cert-signed.pdf"]  # one draft rebuild, not one per file
+        assert result.replaced_attachments == ["cert.pdf", "cert.pdf"]
+        assert [a.filename for a in result.attachments] == [
+            "notes.txt",
+            "cert-signed.pdf",
+        ]
 
-    def test_same_filename_told_apart_by_size(self):
-        targets = bridge._replace_targets(
-            [
-                PdfExportedAttachment(filename="cert.pdf", size=100, attachment_id="o"),
-                PdfExportedAttachment(filename="cert.pdf", size=200, attachment_id="n"),
-            ],
+    def test_export_reusing_the_original_name_never_removes_itself(self):
+        result, _ = self._deliver(
+            GmailDraftDestination(draft_id="d1", replace_original=True),
             "cert.pdf",
-            self._CTX,
+            [("cert.pdf", 100, "a")],
         )
-        assert [t.attachment_id for t in targets] == ["o"]
+        assert result.replaced_attachments == ["cert.pdf"]
+        assert [a.filename for a in result.attachments] == ["cert.pdf"]
+        assert result.attachments[0].attachment_id == "new"
 
-    def test_nothing_to_replace_warns(self):
-        result, remove = self._deliver(
-            GmailDraftDestination(draft_id="d1", replace_original=True),
-            "cert-signed.pdf",
-            [_att("cert-signed.pdf", 200, "a-new")],
-        )
-        remove.assert_not_called()
-        assert result.warnings and "replace_original" in result.warnings[0]
-
-    def test_default_keeps_original(self):
-        _, remove = self._deliver(
+    def test_without_replace_original_nothing_is_removed(self):
+        result, _ = self._deliver(
             GmailDraftDestination(draft_id="d1"),
             "cert-signed.pdf",
-            [_att("cert.pdf", 100, "a-old"), _att("cert-signed.pdf", 200, "a-new")],
+            [("cert.pdf", 100, "a")],
         )
-        remove.assert_not_called()
+        assert result.replaced_attachments == []
+        assert not result.warnings
+        assert len(result.attachments) == 2
+
+    def test_nothing_to_replace_warns(self):
+        result, _ = self._deliver(
+            GmailDraftDestination(draft_id="d1", replace_original=True),
+            "cert-signed.pdf",
+            [("other.pdf", 100, "a")],
+        )
+        assert result.replaced_attachments == []
+        assert result.warnings and "replace_original" in result.warnings[0]
 
 
 class TestAddField(PdfSigningTestBase):

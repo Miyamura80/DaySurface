@@ -56,6 +56,9 @@ export function Signer({
   const [address, setAddress] = useState("");
   const [present, setPresent] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // In-app confirm before discarding signatures: window.confirm() is a no-op
+  // returning false in host iframes sandboxed without allow-modals.
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [outcome, setOutcome] = useState<SignOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadedDocId = useRef<string | null>(null);
@@ -202,14 +205,11 @@ export function Signer({
 
   const handleCancel = async () => {
     if (!doc) return;
-    if (
-      signedCount > 0 &&
-      !window.confirm(
-        "Cancel the whole signing? Signatures already given here will be discarded."
-      )
-    ) {
+    if (signedCount > 0 && !confirmingCancel) {
+      setConfirmingCancel(true);
       return;
     }
+    setConfirmingCancel(false);
     try {
       const raw = await mcpApp.callServerTool({
         name: "pdf_signer.cancel",
@@ -363,13 +363,24 @@ export function Signer({
               I agree that typing my name constitutes my electronic signature.
             </span>
           </label>
+          {confirmingCancel && (
+            <div role="alert" style={styles.noticeBanner}>
+              Cancel the whole signing? {signedCount} signature
+              {signedCount === 1 ? "" : "s"} already given here will be discarded.
+            </div>
+          )}
           <div style={styles.buttonRow}>
+            {confirmingCancel && (
+              <button onClick={() => setConfirmingCancel(false)} style={styles.cancelBtn}>
+                Keep signing
+              </button>
+            )}
             <button
               onClick={handleCancel}
               style={styles.cancelBtn}
               disabled={phase === "signing"}
             >
-              Cancel
+              {confirmingCancel ? "Discard and cancel" : "Cancel"}
             </button>
             <button
               onClick={handleSign}

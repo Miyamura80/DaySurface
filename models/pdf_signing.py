@@ -172,6 +172,170 @@ class SignerProgress(BaseModel):
     signed_at_utc: str | None = None
 
 
+class SignerAudit(BaseModel):
+    """One signer's audit record: stamped, embedded in the PDF, kept in the trail.
+
+    Field order is the serialized order. A one-signer legacy ceremony (see
+    :attr:`CeremonyPlan.legacy_format`) leaves ``role``/``label``/
+    ``signer_index`` unset, which keeps its record byte-for-byte the
+    pre-multi-party format.
+    """
+
+    typed_name: str
+    signed_at_utc: str
+    document_sha256: str = Field(description="SHA-256 of the bytes before this step")
+    consent: bool = True
+    channel: str
+    confirmed_via_elicitation: bool
+    filename: str
+    role: SignerRole | None = None
+    label: str | None = None
+    signer_index: int | None = None
+    # Witness steps only.
+    address: str | None = None
+    witness_present_confirmed: bool | None = None
+    witness_statement: str | None = None
+    attests_signer_index: int | None = None
+    attests_name: str | None = None
+
+    def record(self) -> dict:
+        """The stored / embedded form: unset fields are left out."""
+        return self.model_dump(exclude_none=True)
+
+
+class PlanEntry(BaseModel):
+    """One signer in a stored ceremony plan."""
+
+    role: SignerRole
+    label: str
+    placement: SignaturePlacement
+    fields: SignerFields | None = None
+    signed: SignerAudit | None = None
+
+    @property
+    def stamps_address(self) -> bool:
+        """A witness without an address field gets the address in their stamp."""
+        return self.role == "witness" and not (
+            self.fields and self.fields.address_field
+        )
+
+
+class CeremonyPlan(BaseModel):
+    """The ordered signer plan stored on a document session (``signers``).
+
+    The single owner of every "who signs, in what order, what does a step
+    look like" decision; transports and services ask it instead of
+    re-deriving from the raw list.
+    """
+
+    entries: list[PlanEntry] = Field(min_length=1)
+
+    @classmethod
+    def from_specs(cls, specs: list[SignerSpec]) -> CeremonyPlan:
+        return cls(
+            entries=[
+                PlanEntry(
+                    role=spec.role,
+                    label=spec.display_label(),
+                    placement=spec.placement,
+                    fields=spec.fields,
+                )
+                for spec in specs
+            ]
+        )
+
+    @classmethod
+    def load(cls, stored: list[dict]) -> CeremonyPlan:
+        return cls(entries=[PlanEntry.model_validate(e) for e in stored])
+
+    def dump(self) -> list[dict]:
+        """The JSON stored in the ``signers`` column."""
+        return [e.model_dump(mode="json", exclude_none=True) for e in self.entries]
+
+    @property
+    def count(self) -> int:
+        return len(self.entries)
+
+    @property
+    def is_single(self) -> bool:
+        """One signer: no hand-over, the only step also seals."""
+        return self.count == 1
+
+    @property
+    def legacy_format(self) -> bool:
+        """One plain signer (what a ``placement``-only request creates).
+
+        Its stamp and embedded audit keep the pre-multi-party format: no
+        label in the stamp, no role/label/index in the audit record.
+        """
+        only = self.entries[0]
+        return (
+            self.is_single
+            and only.role == "signer"
+            and only.label == DEFAULT_ROLE_LABELS["signer"]
+        )
+
+    @property
+    def has_witness(self) -> bool:
+        return any(e.role == "witness" for e in self.entries)
+
+    def current(self, completed: int) -> int | None:
+        """Index of the signer whose turn it is (None once all have signed)."""
+        return completed if completed < self.count else None
+
+    def is_last(self, index: int) -> bool:
+        return index == self.count - 1
+
+    def attested(self, index: int) -> int | None:
+        """The signer a witness at ``index`` attests: nearest earlier non-witness."""
+        for i in range(index - 1, -1, -1):
+            if self.entries[i].role != "witness":
+                return i
+        return None
+
+    def witness_statement_for(self, index: int) -> str | None:
+        """The presence statement for a witness step (names the attested signer).
+
+        Before the attested signer has signed, their label stands in for the name.
+        """
+        if self.entries[index].role != "witness":
+            return None
+        target = self.attested(index)
+        if target is None:
+            return None
+        attested = self.entries[target]
+        name = attested.signed.typed_name if attested.signed else attested.label
+        return witness_statement(name)
+
+    def progress(self, completed: int) -> list[SignerProgress]:
+        out = []
+        for i, entry in enumerate(self.entries):
+            status = (
+                "signed"
+                if i < completed
+                else "awaiting"
+                if i == completed
+                else "pending"
+            )
+            out.append(
+                SignerProgress(
+                    index=i,
+                    role=entry.role,
+                    label=entry.label,
+                    status=status,
+                    signed_by=entry.signed.typed_name if entry.signed else None,
+                    signed_at_utc=entry.signed.signed_at_utc if entry.signed else None,
+                )
+            )
+        return out
+
+    def reset(self) -> CeremonyPlan:
+        """The same plan with every signature discarded (cancel path)."""
+        return CeremonyPlan(
+            entries=[e.model_copy(update={"signed": None}) for e in self.entries]
+        )
+
+
 class PdfRequestSignatureResult(BaseModel):
     doc_id: str
     status: Literal[
@@ -213,13 +377,8 @@ class PdfSignerDocument(BaseModel):
     filename: str
     status: PdfDocStatus
     page_count: int
-    # The CURRENT signer's stamp footprint (kept flat for older app builds);
-    # stamp geometry has one owner (services/pdf_signing.py).
-    stamp_page: int | None = None
-    stamp_rect: list[float] | None = Field(
-        default=None,
-        description="Stamp footprint [x0, y0, x1, y1] in PDF user space",
-    )
+    # Every signer's stamp footprint; stamp geometry has one owner
+    # (services/pdf_signing.py).
     signers: list[SignerStamp] = Field(default_factory=list)
     current_signer: int | None = Field(
         default=None, description="Index of the signer whose turn it is"

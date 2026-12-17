@@ -48,9 +48,10 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
         # Field placement resolved server-side to the exact stamp footprint
         # (the fixture's signature field rect is [100, 120, 300, 160]; the
         # anchor is inset +2/+4 and the rect derives from stamp geometry).
-        assert result.stamp_page == 1
-        assert result.stamp_rect is not None
-        x0, y0, x1, y1 = result.stamp_rect
+        assert result.current_signer == 0
+        (stamp,) = result.signers
+        assert stamp.stamp_page == 1
+        x0, y0, x1, y1 = stamp.stamp_rect
         assert x0 == pytest.approx(102.0)
         assert x1 > x0
         assert y0 < 124.0 < y1

@@ -130,7 +130,7 @@ must be physically present, although the signature itself may be electronic.
 
 | `pdf_export` destination | |
 |---|---|
-| `{type: "gmail_draft", draft_id, replace_original?}` | Attach to a draft; `replace_original: true` then removes the draft's copy of the original file (matched by filename) |
+| `{type: "gmail_draft", draft_id, replace_original?}` | Attach to a draft; `replace_original: true` then removes the draft's copies of the original file (matched by filename) in the same update that adds the new one |
 | `{type: "download", mode: "url"}` | Signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes`, bound to the exact exported bytes |
 | `{type: "download", mode: "bytes"}` | Base64 in the result |
 
@@ -250,6 +250,6 @@ All knobs live in `common/pdf_forms.yaml`:
 | `session_ttl_hours` | 72 | Idle sweep for document sessions |
 | `signing.cert_path` / `signing.key_path` | unset | Production sealing key pair (PEM) |
 | `signing.dev_cert_dir` | `.pdf_signing` | Dev self-signed cert cache |
-| `url_fetch_timeout_seconds` | 15 | Timeout for `url` sources |
+| `url_fetch_timeout_seconds` | 15 | Deadline for the whole `url` download, redirects included |
 | `url_fetch_max_redirects` | 3 | Redirect hops for `url` sources |
 | `download_url_ttl_minutes` | 15 | Lifetime of `download` links |

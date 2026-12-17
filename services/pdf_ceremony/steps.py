@@ -1,0 +1,271 @@
+"""One ceremony step at a time: sign the current signer, or abort.
+
+Not a ``@service``: reached only from the app-only ``pdf_signer.sign`` tool
+and the host-elicitation fallback, both human-gated (see
+``services/pdf_signing.py``).
+
+Every step:
+
+1. checks the shared ceremony predicate (state, typed name, consent) plus the
+   step's own inputs (a witness gives an address and confirms presence);
+2. fills the signer's name/address text fields, if the plan names them;
+3. draws the signer's visible stamp and rewrites the embedded audit record
+   with every signer so far (role, typed name, timestamp, pre-step hash);
+4. writes compare-and-set on the step counter, so two submissions can never
+   sign the same step.
+
+The status stays ``awaiting_signature`` between steps, so pdf_edit and
+pdf_export stay locked out for the whole ceremony. Only the last step
+applies the PAdES seal and moves the document to ``signed`` - one lock.
+Cancelling or declining part-way reverts to the bytes captured when the
+ceremony started, discarding partial signatures.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import textwrap
+from dataclasses import dataclass
+
+from db.models.pdf_documents import PdfDocument
+from models.pdf_forms import PdfDocStatus, PdfEditOp, SetFieldOp
+from models.pdf_signing import CeremonyPlan, PlanEntry, SignerAudit, witness_statement
+from services.pdf_ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
+from services.pdf_documents_repo import CeremonyUpdate, load_document, update_document
+from services.pdf_edit_engine import apply_ops
+from services.pdf_overlay import unencodable_pdf_text
+from services.pdf_signing import (
+    SEAL_FIELD_NAME,
+    apply_pades_seal,
+    apply_stamp_and_audit,
+    validate_ceremony,
+)
+
+_ADDRESS_WRAP = 56  # characters per metadata line (6.5pt Helvetica, 200pt)
+_ADDRESS_MAX_CHARS = 300
+
+
+@dataclass(frozen=True)
+class _Attestation:
+    """A checked witness step: who they attest and what gets stamped."""
+
+    attests_index: int
+    attests_name: str
+    address: str
+    stamped_lines: list[str]
+
+
+def _norm(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def _check_witness(
+    plan: CeremonyPlan, index: int, name: str, address: str | None, present: bool
+) -> _Attestation:
+    """Validate a witness step's inputs against the plan."""
+    target = plan.attested(index)
+    attested = plan.entries[target].signed if target is not None else None
+    if target is None or attested is None:
+        raise PdfSignerStepError(
+            "The signer this witness attests has not signed yet; the witness "
+            "signs after them."
+        )
+    if not present:
+        raise PdfSignerStepError(
+            "The witness must confirm: " + witness_statement(attested.typed_name)
+        )
+    if _norm(name) == _norm(attested.typed_name):
+        raise PdfSignerStepError(
+            "A witness cannot be the person whose signature they attest. A "
+            "different person must type their own name as the witness."
+        )
+    clean = " ".join((address or "").split())
+    if not clean:
+        raise PdfSignerStepError("The witness must give their full address.")
+    if len(clean) > _ADDRESS_MAX_CHARS:
+        raise PdfSignerStepError(
+            f"The witness address is over {_ADDRESS_MAX_CHARS} characters."
+        )
+    if bad := unencodable_pdf_text(clean):
+        raise PdfSignerStepError(
+            f"The witness address contains characters the stamp cannot render: "
+            f"{bad!r}. Use a Latin-script form of the address."
+        )
+    lines: list[str] = []
+    if plan.entries[index].stamps_address:
+        lines = textwrap.wrap(f"Address: {clean}", _ADDRESS_WRAP)
+        if len(lines) > ADDRESS_MAX_LINES:
+            raise PdfSignerStepError(
+                "The witness address is too long to stamp under the signature "
+                f"(max {ADDRESS_MAX_LINES} lines). Shorten it."
+            )
+    return _Attestation(target, attested.typed_name, clean, lines)
+
+
+def _fill_fields(data: bytes, entry: PlanEntry, name: str, address: str | None):
+    fields = entry.fields
+    ops: list[PdfEditOp] = []
+    if fields and fields.name_field:
+        ops.append(SetFieldOp(name=fields.name_field, value=name))
+    if fields and fields.address_field and address:
+        ops.append(SetFieldOp(name=fields.address_field, value=address))
+    return apply_ops(data, ops) if ops else data
+
+
+def _meta_lines(
+    plan: CeremonyPlan, entry: PlanEntry, audit: SignerAudit, extra: list[str]
+) -> list[str]:
+    who, when = audit.typed_name, audit.signed_at_utc
+    lines = [
+        f"Signed by {who} on {when}"
+        if plan.legacy_format
+        else f"Signed by {who} ({entry.label}) on {when}"
+    ]
+    if audit.attests_name:
+        lines.append(f"Witness to the signature of {audit.attests_name}")
+        lines.extend(extra)
+    lines.append(f"SHA-256 (pre-signature): {audit.document_sha256[:16]}...")
+    return lines
+
+
+def _info_audit(plan: CeremonyPlan, upto: int) -> dict:
+    """Embedded audit: the legacy dict for a legacy plan, a list record otherwise."""
+    audits = [e.signed.record() for e in plan.entries[: upto + 1] if e.signed]
+    if plan.legacy_format:
+        return audits[0]
+    return {"ceremony": "multi_party", "signer_count": plan.count, "signers": audits}
+
+
+def _seal_field(plan: CeremonyPlan) -> str:
+    """First field-based signer's field (one signer: their field), else fresh."""
+    for entry in plan.entries:
+        if entry.placement.field_name:
+            return entry.placement.field_name
+    return SEAL_FIELD_NAME
+
+
+def sign_step(
+    *,
+    doc_id: str,
+    user_id: str,
+    typed_name: str,
+    consent: bool,
+    channel: str,
+    confirmed_via_elicitation: bool,
+    signer_index: int | None = None,
+    witness_address: str | None = None,
+    witness_present: bool = False,
+) -> tuple[PdfDocument, SignerAudit]:
+    """Sign the current signer's step; seals on the last. Returns (doc, audit).
+
+    ``signer_index`` (when given) must equal the current step - a stale
+    submission from a UI that has not caught up is refused rather than
+    applied to the wrong signer. Synchronous and CPU/IO-heavy: async callers
+    wrap it in ``asyncio.to_thread``. Reloads the row by id so the bytes
+    signed are the bytes that exist after any (long) host confirmation.
+    """
+    doc = load_document(doc_id, user_id)
+    name = validate_ceremony(doc, typed_name, consent)
+    plan = plan_of(doc)
+    index = plan.current(doc.signers_completed)
+    if index is None:
+        raise PdfSignerStepError("Every signer has already signed this document.")
+    entry = plan.entries[index]
+    if signer_index is not None and signer_index != index:
+        raise PdfSignerStepError(
+            f"Signer {signer_index + 1} is not the current signer (signer "
+            f"{index + 1}, {entry.label}, signs next)."
+        )
+    witness: _Attestation | None = None
+    if entry.role == "witness":
+        witness = _check_witness(plan, index, name, witness_address, witness_present)
+    elif witness_address:
+        raise PdfSignerStepError("Only a witness step takes an address.")
+
+    tagged = not plan.legacy_format
+    audit = SignerAudit(
+        typed_name=name,
+        signed_at_utc=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        document_sha256=hashlib.sha256(doc.current_bytes).hexdigest(),
+        channel=channel,
+        confirmed_via_elicitation=confirmed_via_elicitation,
+        filename=doc.filename,
+        role=entry.role if tagged else None,
+        label=entry.label if tagged else None,
+        signer_index=index if tagged else None,
+    )
+    if witness is not None:
+        audit = audit.model_copy(
+            update={
+                "address": witness.address,
+                "witness_present_confirmed": True,
+                "witness_statement": witness_statement(witness.attests_name),
+                "attests_signer_index": witness.attests_index,
+                "attests_name": witness.attests_name,
+            }
+        )
+    data = _fill_fields(
+        doc.current_bytes, entry, name, witness.address if witness else None
+    )
+    entry.signed = audit
+    data = apply_stamp_and_audit(
+        data,
+        entry.placement,
+        name,
+        _meta_lines(plan, entry, audit, witness.stamped_lines if witness else []),
+        _info_audit(plan, index),
+    )
+    last = plan.is_last(index)
+    if last:
+        data = apply_pades_seal(data, _seal_field(plan))
+    updated = update_document(
+        doc_id,
+        user_id,
+        data=data,
+        new_status=PdfDocStatus.SIGNED if last else None,
+        audit_event={"event": "signed" if last else "signer_signed", **audit.record()},
+        ceremony=CeremonyUpdate(
+            signers=plan.dump(),
+            signers_completed=index + 1,
+            expect_signers_completed=index,
+            expect_status=PdfDocStatus.AWAITING_SIGNATURE,
+        ),
+    )
+    return updated, audit
+
+
+def abort_signing(
+    *, doc_id: str, user_id: str, reason: str, channel: str, back_to_open: bool
+) -> PdfDocument:
+    """Record a failed/cancelled ceremony attempt in the audit trail.
+
+    ``back_to_open=True`` is the cancel path: the document returns to
+    ``open`` and - if some signers already signed - to the bytes captured
+    when the ceremony began, so no half-signed document can be edited or
+    exported. ``False`` keeps it awaiting (a declined confirmation dialog -
+    the signer may retry from the signing UI).
+    """
+    if not back_to_open:
+        return update_document(
+            doc_id,
+            user_id,
+            audit_event={"event": "sign_aborted", "reason": reason, "channel": channel},
+        )
+    doc = load_document(doc_id, user_id)
+    completed = doc.signers_completed
+    revert = completed > 0 and doc.presign_bytes is not None
+    plan = plan_of(doc).reset().dump() if doc.signers else None
+    return update_document(
+        doc_id,
+        user_id,
+        data=doc.presign_bytes if revert else None,
+        new_status=PdfDocStatus.OPEN,
+        audit_event={
+            "event": "sign_aborted",
+            "reason": reason,
+            "channel": channel,
+            "discarded_signatures": completed if revert else 0,
+        },
+        ceremony=CeremonyUpdate(signers=plan, signers_completed=0, presign_bytes=None),
+    )

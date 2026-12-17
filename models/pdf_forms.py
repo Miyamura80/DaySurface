@@ -98,9 +98,9 @@ class GmailDraftDestination(BaseModel):
     replace_original: bool = Field(
         default=False,
         description=(
-            "Remove the draft's copy of the original PDF (same filename as the "
-            "opened document) after attaching this one, so the draft carries "
-            "only the signed/filled file"
+            "Remove the draft's copies of the original PDF (same filename as "
+            "the opened document) in the same update that attaches this one, "
+            "so the draft carries only the signed/filled file"
         ),
     )
     filename: str | None = Field(

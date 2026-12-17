@@ -32,17 +32,14 @@ from models.pdf_forms import (
     PdfOpenInput,
     PdfOpenResult,
 )
-from models.pdf_signing import PdfRequestSignatureInput, PdfRequestSignatureResult
-from services.pdf_ceremony import (
-    PdfSignerStepError,
-    abort_signing,
-    plan_of,
-    progress,
-    sign_step,
-    witness_statement_for,
+from models.pdf_signing import (
+    CeremonyPlan,
+    PdfRequestSignatureInput,
+    PdfRequestSignatureResult,
 )
+from services import ModelFacingError
+from services.pdf_ceremony import abort_signing, plan_of, sign_step
 from services.pdf_documents_repo import load_document
-from services.pdf_signing import PdfSigningInputError
 
 SIGNER_APP_URI = "ui://daysurface/pdf_signer"
 
@@ -104,21 +101,21 @@ _UNAVAILABLE_ELICIT = (
 )
 
 
-def _step_message(doc, plan: list[dict], index: int) -> str:
-    entry = plan[index]
-    if len(plan) == 1:
+def _step_message(doc, plan: CeremonyPlan, index: int) -> str:
+    entry = plan.entries[index]
+    if plan.is_single:
         return (
             f"'{doc.filename}' is ready to sign. Type your full legal name to "
             "sign it - this applies your electronic signature and seals the "
             "document."
         )
     head = (
-        f"'{doc.filename}' - signer {index + 1} of {len(plan)}: "
-        f"{entry['label']}. Hand the device to the {entry['label'].lower()}; "
+        f"'{doc.filename}' - signer {index + 1} of {plan.count}: "
+        f"{entry.label}. Hand the device to the {entry.label.lower()}; "
         "only they may fill this in, in their own name."
     )
-    if entry["role"] == "witness":
-        statement = witness_statement_for(plan, index)
+    if entry.role == "witness":
+        statement = plan.witness_statement_for(index)
         return f'{head} Before signing, the witness confirms: "{statement}"'
     return head
 
@@ -128,9 +125,9 @@ async def _elicit_ceremony(
 ) -> PdfRequestSignatureResult:
     """Run every remaining signer through a host-native dialog, in order.
 
-    Any decline, withheld consent or host error cancels the ceremony (and
-    discards signatures already given in it), so a half-signed document is
-    never left behind.
+    Any decline, withheld consent, rejected step or host error cancels the
+    ceremony (and discards signatures already given in it), so a half-signed
+    document is never left behind.
     """
     doc_id = tool.input.doc_id
     user_id = tool.input.user_id
@@ -147,8 +144,10 @@ async def _elicit_ceremony(
     while True:
         doc = load_document(doc_id, user_id)
         plan = plan_of(doc)
-        index = doc.signers_completed or 0
-        witness = plan[index]["role"] == "witness"
+        index = plan.current(doc.signers_completed)
+        if index is None:  # finished by another channel meanwhile
+            return _signed_result(doc_id, plan)
+        witness = plan.entries[index].role == "witness"
         schema = _ElicitedWitnessSignature if witness else _ElicitedSignature
         try:
             elicited = await tool.elicit(
@@ -187,7 +186,7 @@ async def _elicit_ceremony(
             )
         try:
             # Blocking work (pypdf clone + stamp + RSA seal) off the loop.
-            signed_doc, audit = await asyncio.to_thread(
+            signed_doc, _ = await asyncio.to_thread(
                 sign_step,
                 doc_id=doc_id,
                 user_id=user_id,
@@ -196,10 +195,16 @@ async def _elicit_ceremony(
                 channel="elicitation",
                 confirmed_via_elicitation=True,
                 signer_index=index,
-                witness_address=getattr(answer, "address", None),
-                witness_present=getattr(answer, "present", False),
+                witness_address=answer.address
+                if isinstance(answer, _ElicitedWitnessSignature)
+                else None,
+                witness_present=isinstance(answer, _ElicitedWitnessSignature)
+                and answer.present,
             )
-        except (PdfSignerStepError, PdfSigningInputError) as exc:
+        except ModelFacingError as exc:
+            # Any rejected step - bad inputs, a lost step race, a state
+            # change - would otherwise leave earlier signatures applied with
+            # no signing surface left. Roll the whole ceremony back.
             _abort("elicitation_invalid_step")
             return PdfRequestSignatureResult(
                 doc_id=doc_id,
@@ -211,21 +216,27 @@ async def _elicit_ceremony(
                 ),
             )
         if signed_doc.status == PdfDocStatus.SIGNED:
-            final = plan_of(signed_doc)
-            return PdfRequestSignatureResult(
-                doc_id=signed_doc.doc_id,
-                status="signed",
-                guidance=(
-                    f"Signed by {audit['typed_name']} on "
-                    f"{audit['signed_at_utc']} and sealed. The document is "
-                    "now immutable; use pdf_export to deliver it."
-                    if len(final) == 1
-                    else f"All {len(final)} signers have signed and the "
-                    "document is sealed. It is now immutable; use pdf_export "
-                    "to deliver it."
-                ),
-                signers=progress(final, len(final)),
-            )
+            return _signed_result(doc_id, plan_of(signed_doc))
+
+
+def _signed_result(doc_id: str, plan: CeremonyPlan) -> PdfRequestSignatureResult:
+    if plan.is_single and plan.entries[0].signed:
+        audit = plan.entries[0].signed
+        text = (
+            f"Signed by {audit.typed_name} on {audit.signed_at_utc} and sealed. "
+            "The document is now immutable; use pdf_export to deliver it."
+        )
+    else:
+        text = (
+            f"All {plan.count} signers have signed and the document is sealed. "
+            "It is now immutable; use pdf_export to deliver it."
+        )
+    return PdfRequestSignatureResult(
+        doc_id=doc_id,
+        status="signed",
+        guidance=text,
+        signers=plan.progress(plan.count),
+    )
 
 
 @enhance("pdf_request_signature", fallback="headless", app_uri=SIGNER_APP_URI)

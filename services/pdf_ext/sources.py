@@ -1,14 +1,15 @@
 """``upload`` and ``url`` source resolvers for pdf_open.
 
-``url`` fetches server-side, so it is an SSRF surface. Guards:
+``url`` fetches server-side, so it is an SSRF surface. Every hop goes through
+the shared guard in :mod:`services._ssrf_guard` (the same path as image proxy
+and webhook delivery): the host is resolved once on a timed resolver thread,
+every answer must be globally routable, and the connection is pinned to the
+checked address. The client ignores environment proxies and enforces one
+deadline over the whole download. On top of that, this module adds the PDF
+rules:
 
-- https only (documents headed for signing are not fetched in cleartext);
-- every hop's host is resolved once and EVERY resolved address must be
-  globally routable - private, loopback, link-local, CGNAT, multicast and
-  reserved ranges are refused (cloud metadata endpoints included);
-- the connection is pinned to the checked address (the URL carries the IP,
-  TLS SNI and certificate checks use the hostname), so a DNS answer that
-  changes between check and connect (rebinding) cannot redirect it;
+- https only (documents headed for signing are not fetched in cleartext) and
+  no credentials in the URL;
 - redirects are followed by hand, each hop re-checked, up to a cap;
 - the body is streamed and cut off at ``pdf_forms.max_document_bytes``.
 """
@@ -17,9 +18,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-import ipaddress
 import re
-import socket
+import time
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -28,6 +28,13 @@ import httpx
 from common import global_config
 from models.pdf_forms import UploadSource, UrlSource
 from services import ModelFacingError
+from services._ssrf_guard import (
+    ResolverBusyError,
+    ResolverThreads,
+    SsrfError,
+    build_client,
+    validate_and_pin,
+)
 from services.pdf_ports import ResolvedPdfSource, register_source_resolver
 
 _FALLBACK_NAME = "document.pdf"
@@ -61,52 +68,40 @@ def _resolve_upload(user_id: str, source: UploadSource) -> ResolvedPdfSource:
     return ResolvedPdfSource(filename=_safe_filename(source.filename), data=data)
 
 
-def _public_addresses(host: str, port: int) -> list[str]:
-    """Resolve ``host``; refuse unless every address is globally routable."""
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise PdfSourceError(f"Could not resolve host {host!r}.") from exc
-    addresses: list[str] = []
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        mapped = getattr(ip, "ipv4_mapped", None)
-        check = mapped or ip
-        if not check.is_global or check.is_multicast:
-            raise PdfSourceError(
-                f"Host {host!r} resolves to a non-public address; only public "
-                "https URLs can be opened."
-            )
-        addresses.append(str(ip))
-    if not addresses:
-        raise PdfSourceError(f"Host {host!r} has no addresses.")
-    return addresses
+# Own resolver threads: a host whose DNS never answers holds one of these,
+# never a request worker.
+_RESOLVER = ResolverThreads(4)
+# Each socket operation is capped at this; the whole fetch at the config value.
+_SOCKET_TIMEOUT_SECONDS = 10.0
 
 
-def _http_client() -> httpx.Client:
-    """The fetch client (a seam for tests). Redirects are handled by hand."""
-    timeout = global_config.pdf_forms.url_fetch_timeout_seconds
-    return httpx.Client(timeout=timeout, follow_redirects=False)
+def _http_client(deadline: float) -> httpx.Client:
+    """The fetch client (a seam for tests): no env proxy, no auto-redirects."""
+    timeout = min(
+        _SOCKET_TIMEOUT_SECONDS, global_config.pdf_forms.url_fetch_timeout_seconds
+    )
+    return build_client(timeout=timeout, deadline=deadline)
 
 
-def _pinned_request(client: httpx.Client, url: str) -> httpx.Response:
+def _pinned_request(client: httpx.Client, url: str, deadline: float) -> httpx.Response:
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise PdfSourceError("Only https:// URLs can be opened.")
     if parts.username or parts.password:
         raise PdfSourceError("URLs with embedded credentials are not accepted.")
-    host = parts.hostname
-    port = parts.port or 443
-    ip = _public_addresses(host, port)[0]
-    literal = f"[{ip}]" if ":" in ip else ip
-    path = parts.path or "/"
-    if parts.query:
-        path += f"?{parts.query}"
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise PdfSourceError("Downloading the URL took too long.")
+    try:
+        target = validate_and_pin(url, resolver=_RESOLVER, timeout=left)
+    except SsrfError as exc:
+        raise PdfSourceError(f"{exc}; only public https URLs can be opened.") from exc
+    except ResolverBusyError as exc:
+        raise PdfSourceError(
+            "The URL's host is not answering; try again later."
+        ) from exc
     request = client.build_request(
-        "GET",
-        f"https://{literal}:{port}{path}",
-        headers={"Host": host if port == 443 else f"{host}:{port}"},
-        extensions={"sni_hostname": host},
+        "GET", target.url, headers=target.headers, extensions=target.extensions
     )
     return client.send(request, stream=True)
 
@@ -136,10 +131,13 @@ def _resolve_url(user_id: str, source: UrlSource) -> ResolvedPdfSource:
     del user_id
     url = source.url.strip()
     hops = global_config.pdf_forms.url_fetch_max_redirects
-    with _http_client() as client:
+    deadline = time.monotonic() + global_config.pdf_forms.url_fetch_timeout_seconds
+    with _http_client(deadline) as client:
         for _ in range(hops + 1):
             try:
-                response = _pinned_request(client, url)
+                response = _pinned_request(client, url, deadline)
+            except httpx.TimeoutException as exc:
+                raise PdfSourceError("Downloading the URL took too long.") from exc
             except httpx.HTTPError as exc:
                 raise PdfSourceError(f"Could not download the URL: {exc}") from exc
             try:
@@ -153,7 +151,12 @@ def _resolve_url(user_id: str, source: UrlSource) -> ResolvedPdfSource:
                     raise PdfSourceError(
                         f"The URL returned HTTP {response.status_code}."
                     )
-                data = _read_capped(response)
+                try:
+                    data = _read_capped(response)
+                except httpx.TimeoutException as exc:
+                    raise PdfSourceError("Downloading the URL took too long.") from exc
+                except httpx.HTTPError as exc:
+                    raise PdfSourceError(f"Could not download the URL: {exc}") from exc
                 name = source.filename or _filename_from(response, url)
                 return ResolvedPdfSource(filename=_safe_filename(name), data=data)
             finally:

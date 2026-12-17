@@ -1,0 +1,34 @@
+"""Multi-party signing ceremony: signer plan, per-signer steps, final seal.
+
+Part of the PDF core (isolation seam): no Gmail imports.
+
+- :mod:`.plan` opens a ceremony: validates the signer plan against the
+  document before anything locks, and words the guidance for the user.
+- :mod:`.steps` runs it: one signer at a time, the seal on the last, and
+  the revert on cancel.
+
+The plan itself (:class:`models.pdf_signing.CeremonyPlan`) is stored on the
+session's ``signers`` column and owns every per-plan decision, including
+whether the legacy one-signer stamp and audit format applies.
+"""
+
+from services.pdf_ceremony.plan import (
+    PdfSignatureRequestError,
+    PdfSignerStepError,
+    guidance,
+    open_ceremony,
+    plan_of,
+    stamp_rect_for,
+)
+from services.pdf_ceremony.steps import abort_signing, sign_step
+
+__all__ = [
+    "PdfSignatureRequestError",
+    "PdfSignerStepError",
+    "abort_signing",
+    "guidance",
+    "open_ceremony",
+    "plan_of",
+    "sign_step",
+    "stamp_rect_for",
+]

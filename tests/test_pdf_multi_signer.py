@@ -8,7 +8,7 @@ lock for the whole ceremony, revert-on-cancel, and the plan validation.
 import asyncio
 import io
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from mcp.server.elicitation import AcceptedElicitation, DeclinedElicitation
@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from pypdf import PdfReader
 
 from mcp_server.app_tools import pdf_signer as app_tools
+from mcp_server.enhancers import pdf_forms as enhancer
 from mcp_server.enhancers.base import EnhancedTool
 from mcp_server.enhancers.pdf_forms import (
     _ElicitedSignature,
@@ -30,16 +31,24 @@ from models.pdf_signing import (
     SignerSpec,
 )
 from services import pdf_documents_repo as repo
-from services.pdf_ceremony import PdfSignerStepError, abort_signing, sign_step
+from services.pdf_ceremony import (
+    PdfSignatureRequestError,
+    PdfSignerStepError,
+    abort_signing,
+    sign_step,
+)
 from services.pdf_forms_svc import (
     PdfDocumentLockedError,
     PdfExportStateError,
-    PdfSignatureRequestError,
     pdf_edit,
     pdf_export,
     pdf_request_signature,
 )
-from tests.pdf_fixtures import make_acroform_pdf, make_share_certificate_pdf
+from tests.pdf_fixtures import (
+    make_acroform_pdf,
+    make_flat_pdf,
+    make_share_certificate_pdf,
+)
 from tests.pdf_harness import PdfSigningTestBase
 
 DIRECTOR = "Eito Miyamura"
@@ -111,7 +120,7 @@ class TestDirectorAndWitnessCeremony(_Base):
         doc, director = self._step(doc_id, DIRECTOR, signer_index=0)
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert doc.signers_completed == 1
-        assert director["role"] == "director"
+        assert director.role == "director"
         director_bytes = doc.current_bytes
 
         doc, witness = self._step(
@@ -140,10 +149,10 @@ class TestDirectorAndWitnessCeremony(_Base):
         assert audit["signers"][1]["witness_present_confirmed"] is True
         assert audit["signers"][1]["address"] == ADDRESS
         assert DIRECTOR in audit["signers"][1]["witness_statement"]
-        assert witness["document_sha256"] != director["document_sha256"]
+        assert witness.document_sha256 != director.document_sha256
         import hashlib  # noqa: PLC0415
 
-        assert witness["document_sha256"] == hashlib.sha256(director_bytes).hexdigest()
+        assert witness.document_sha256 == hashlib.sha256(director_bytes).hexdigest()
         # Exactly one seal, in the director's field, valid and intact.
         sigs, status = _seal_status(data)
         assert len(sigs) == 1
@@ -292,6 +301,44 @@ class TestPlanValidation(_Base):
         # The embedded audit keeps the single-signer dict shape.
         assert json.loads(info["/MyMCPSignatureAudit"])["typed_name"] == DIRECTOR
 
+    def test_two_plain_signers_are_both_labelled(self):
+        # Only a lone default "Signer" keeps the unlabelled legacy stamp; two
+        # role=signer parties (buyer/seller) each get their label.
+        opened = self._open(make_flat_pdf())
+        self._request_plan(
+            opened.doc_id,
+            [
+                SignerSpec(
+                    role="signer",
+                    label="Buyer",
+                    placement=SignaturePlacement(page=1, x=72, y=120),
+                ),
+                SignerSpec(
+                    role="signer",
+                    label="Seller",
+                    placement=SignaturePlacement(page=1, x=320, y=120),
+                ),
+            ],
+        )
+        self._step(opened.doc_id, DIRECTOR)
+        doc, _ = self._step(opened.doc_id, WITNESS)
+        text = PdfReader(io.BytesIO(doc.current_bytes)).pages[0].extract_text()
+        assert f"Signed by {DIRECTOR} (Buyer)" in text
+        assert f"Signed by {WITNESS} (Seller)" in text
+        info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
+        audit = json.loads(info["/MyMCPSignatureAudit"])
+        assert [s["label"] for s in audit["signers"]] == ["Buyer", "Seller"]
+
+    def test_single_director_audit_records_role(self):
+        opened = self._open(make_share_certificate_pdf())
+        self._request_plan(opened.doc_id, _director_and_witness()[:1])
+        doc, audit = self._step(opened.doc_id, DIRECTOR)
+        assert doc.status == repo.PDF_STATUS_SIGNED
+        assert audit.role == "director"
+        info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
+        record = json.loads(info["/MyMCPSignatureAudit"])
+        assert record["signers"][0]["role"] == "director"
+
 
 class TestCeremonySurfaces(_Base):
     def test_get_document_lists_signers_and_witness_statement(self):
@@ -299,7 +346,6 @@ class TestCeremonySurfaces(_Base):
         before = app_tools.get_document(doc_id, user_id="u1")
         assert before.current_signer == 0
         assert [s.status for s in before.signers] == ["awaiting", "pending"]
-        assert before.stamp_rect == before.signers[0].stamp_rect
         self._step(doc_id, DIRECTOR)
         after = app_tools.get_document(doc_id, user_id="u1")
         assert after.current_signer == 1
@@ -386,3 +432,37 @@ class TestCeremonySurfaces(_Base):
         doc = repo.load_document(opened.doc_id, "u1")
         assert doc.status == repo.PDF_STATUS_OPEN
         assert doc.current_bytes == before
+
+    def test_lost_step_race_mid_elicitation_reverts_whole_ceremony(self):
+        opened = self._open(make_share_certificate_pdf())
+        before = repo.load_document(opened.doc_id, "u1").current_bytes
+        tool, _ = self._tool(
+            opened.doc_id,
+            [
+                AcceptedElicitation(
+                    data=_ElicitedSignature(full_name=DIRECTOR, consent=True)
+                ),
+                AcceptedElicitation(
+                    data=_ElicitedWitnessSignature(
+                        full_name=WITNESS, consent=True, address=ADDRESS, present=True
+                    )
+                ),
+            ],
+        )
+        real = enhancer.sign_step
+        calls = []
+
+        def racing(**kw):
+            calls.append(kw["signer_index"])
+            if len(calls) == 2:  # another surface signed this step first
+                raise repo.PdfCeremonyStepConflictError(
+                    doc_id=kw["doc_id"], expected=1, actual=2
+                )
+            return real(**kw)
+
+        with patch.object(enhancer, "sign_step", side_effect=racing):
+            result = asyncio.run(pdf_request_signature_enhanced(tool))
+        assert result.status == "signing_declined"
+        doc = repo.load_document(opened.doc_id, "u1")
+        assert doc.status == repo.PDF_STATUS_OPEN
+        assert doc.current_bytes == before  # director's signature discarded

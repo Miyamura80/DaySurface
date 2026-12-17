@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from models.pdf_signing import SignaturePlacement
 from services import pdf_ceremony, pdf_signing
 from services import pdf_documents_repo as repo
-from services.pdf_forms_svc import PdfSignatureRequestError
+from services.pdf_ceremony import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
 

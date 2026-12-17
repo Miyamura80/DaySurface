@@ -8,9 +8,11 @@ verify the file set without a follow-up ``gmail_get_draft``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from models.gmail import (
+    AttachmentInput,
     AttachmentUpload,
     GmailAddAttachmentInput,
     GmailDraftAttachmentsResult,
@@ -23,6 +25,7 @@ from services.gmail_draft_helpers import (
     _get_draft_resource,
     _rebuild_draft,
     _resolve_inline_images,
+    draft_gone_on_404,
     find_draft_attachment,
     on_draft,
 )
@@ -157,3 +160,43 @@ def gmail_remove_attachment(
         parsed=parsed,
         attachment_uploads=uploads,
     )
+
+
+def swap_draft_attachments(
+    *,
+    user_id: str,
+    draft_id: str,
+    attachment: AttachmentInput,
+    pick_removed: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+) -> tuple[GmailDraftAttachmentsResult, list[dict[str, Any]]]:
+    """Add one file and drop the files ``pick_removed`` chooses, in ONE rebuild.
+
+    Not a service: the building block for callers that replace a file. One
+    rebuild means the draft is never left with both files or with neither,
+    and no attachment id from an earlier read (Gmail ids are per-fetch
+    tokens, and every rebuild makes a new message) is ever looked up again.
+    ``pick_removed`` gets the draft's current files (before the new one is
+    added) and returns the entries to drop. Returns (result, removed).
+    """
+    with draft_gone_on_404(draft_id):
+        svc = _get_gmail_client(user_id)
+        parsed, message_id = _load_draft_for_attachment_edit(svc, draft_id)
+        current = _current_attachments(parsed)
+        removed = pick_removed(current)
+        kept = [a for a in current if not any(a is r for r in removed)]
+        uploads = [_existing_to_upload(svc, message_id, a) for a in kept]
+        uploads.append(
+            AttachmentUpload(
+                filename=attachment.filename,
+                mime_type=attachment.mime_type,
+                data_base64=attachment.data_base64,
+            )
+        )
+        result = _rebuild_preserving_content(
+            svc,
+            draft_id=draft_id,
+            message_id=message_id,
+            parsed=parsed,
+            attachment_uploads=uploads,
+        )
+    return result, removed

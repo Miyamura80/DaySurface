@@ -224,7 +224,7 @@ class TestGmailAttachmentResolver(TestTemplate):
 
 
 class TestGmailDraftDestination(TestTemplate):
-    def test_delivers_via_gmail_add_attachment(self):
+    def test_delivers_via_one_draft_rebuild(self):
         added = GmailDraftAttachmentsResult(
             draft_id="d1",
             attachments=[
@@ -238,7 +238,7 @@ class TestGmailDraftDestination(TestTemplate):
             ],
         )
         with patch.object(
-            bridge, "gmail_add_attachment", return_value=added
+            bridge, "swap_draft_attachments", return_value=(added, [])
         ) as add_mock:
             result = deliver_to_destination(
                 "u1",
@@ -249,11 +249,14 @@ class TestGmailDraftDestination(TestTemplate):
                     doc_id="doc", original_filename="nda.pdf", original_size=10
                 ),
             )
-        sent = add_mock.call_args.args[0]
-        assert sent.draft_id == "d1"
-        assert sent.attachment.filename == "nda-signed.pdf"
-        assert sent.attachment.mime_type == "application/pdf"
-        assert base64.b64decode(sent.attachment.data_base64) == _PDF
+        kwargs = add_mock.call_args.kwargs
+        assert kwargs["draft_id"] == "d1"
+        sent = kwargs["attachment"]
+        assert sent.filename == "nda-signed.pdf"
+        assert sent.mime_type == "application/pdf"
+        assert base64.b64decode(sent.data_base64) == _PDF
+        # Without replace_original nothing on the draft is picked for removal.
+        assert kwargs["pick_removed"]([{"filename": "nda.pdf"}]) == []
         assert result.ref_id == "d1"
         # message_id (an internal Gmail detail) is not forwarded; no bytes either.
         assert len(result.attachments) == 1

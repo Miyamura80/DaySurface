@@ -17,7 +17,7 @@ from models.pdf_signing import (
     PdfSessionSummary,
 )
 from services import service
-from services.pdf_ceremony import plan_of, progress
+from services.pdf_ceremony import plan_of
 from services.pdf_documents_repo import list_documents
 
 
@@ -37,18 +37,16 @@ def _describe_source(ref: dict[str, Any] | None) -> str | None:
 
 def _status_detail(doc: PdfDocument) -> tuple[str, list]:
     status = PdfDocStatus(doc.status)
-    if doc.signers is None and doc.placement is None:
+    if status == PdfDocStatus.OPEN or not doc.signers:
         return status.value, []
     plan = plan_of(doc)
-    completed = doc.signers_completed or 0
-    if status == PdfDocStatus.SIGNED:
-        completed = len(plan)
-    rows = progress(plan, completed) if status != PdfDocStatus.OPEN else []
-    if status == PdfDocStatus.AWAITING_SIGNATURE and completed < len(plan):
-        label = plan[completed]["label"]
-        detail = f"awaiting signature from {label}"
-        if len(plan) > 1:
-            detail += f" ({completed} of {len(plan)} signed)"
+    completed = plan.count if status == PdfDocStatus.SIGNED else doc.signers_completed
+    rows = plan.progress(completed)
+    current = plan.current(completed)
+    if status == PdfDocStatus.AWAITING_SIGNATURE and current is not None:
+        detail = f"awaiting signature from {plan.entries[current].label}"
+        if not plan.is_single:
+            detail += f" ({completed} of {plan.count} signed)"
         return detail, rows
     return status.value, rows
 

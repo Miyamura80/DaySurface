@@ -23,8 +23,17 @@ const DOC = {
   filename: "nda.pdf",
   status: "awaiting_signature",
   page_count: 1,
-  stamp_page: 1,
-  stamp_rect: [102, 120, 302, 156],
+  current_signer: 0,
+  signers: [
+    {
+      index: 0,
+      role: "signer",
+      label: "Signer",
+      status: "awaiting",
+      stamp_page: 1,
+      stamp_rect: [102, 120, 302, 156],
+    },
+  ],
   data_base64: btoa("%PDF-fake"),
 };
 
@@ -121,6 +130,7 @@ describe("Signer ceremony", () => {
       doc_id: DOC.doc_id,
       typed_name: "Eito Miyamura",
       consent: true,
+      signer_index: 0,
     });
     expect(screen.getByTestId("signed-badge").textContent).toContain(
       "Signed by Eito Miyamura"
@@ -296,5 +306,33 @@ describe("Director then witness ceremony", () => {
     ]);
     expect(highlightsFor(CERT_STEP1 as SignerDocument, 1)).toHaveLength(1);
     expect(highlightsFor(DOC as SignerDocument, 1)[0].label).toBe("Sign here");
+  });
+
+  it("cancel after a signature asks in-app, then discards", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const app = makeApp({ "pdf_signer.get_document": { structuredContent: CERT_STEP1 } });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // First click only asks: nothing sent, and no browser modal (sandboxed
+    // iframes without allow-modals make confirm() a silent "no").
+    expect(app.calls.some((c) => c.name === "pdf_signer.cancel")).toBe(false);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("1 signature already given");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep signing" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard and cancel" }));
+    await waitFor(() =>
+      expect(screen.getByText(/signatures given here were discarded/)).toBeInTheDocument()
+    );
+    expect(app.calls.filter((c) => c.name === "pdf_signer.cancel")).toHaveLength(1);
   });
 });
