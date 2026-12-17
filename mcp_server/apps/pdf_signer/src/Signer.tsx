@@ -74,8 +74,13 @@ export function Signer({
   // submitted as the next signer's (e.g. after another view signed a step).
   const inputsFor = useRef<string | null>(null);
 
+  // The last document asked for, so a failed load can be retried.
+  const requestedDocId = useRef<string | null>(null);
+
+  /** Load (or reload) a document; resolves to false when the load failed. */
   const loadDocument = useCallback(
-    async (docId: string) => {
+    async (docId: string): Promise<boolean> => {
+      requestedDocId.current = docId;
       const generation = ++loadGeneration.current;
       const stale = () => generation !== loadGeneration.current;
       setPhase("loading");
@@ -85,13 +90,13 @@ export function Signer({
           name: "pdf_signer.get_document",
           arguments: { doc_id: docId },
         });
-        if (stale()) return;
+        if (stale()) return true;
         const data = extractStructuredContent<SignerDocument>(raw);
         if (data === null) {
           throw new Error("malformed pdf_signer.get_document result");
         }
         const rendered = await renderAllPages(data.data_base64);
-        if (stale()) return;
+        if (stale()) return true;
         const stepKey = `${data.ceremony_id ?? ""}:${data.current_signer ?? ""}`;
         if (inputsFor.current !== null && inputsFor.current !== stepKey) {
           setTypedName("");
@@ -109,10 +114,14 @@ export function Signer({
         } else {
           setPhase("review");
         }
+        return true;
       } catch (err) {
-        if (stale()) return;
+        if (stale()) return true;
+        // Drop the old pages: they may no longer be what the server holds.
+        setPages([]);
         setError(`Could not load the document: ${err}`);
         setPhase("error");
+        return false;
       }
     },
     [mcpApp]
@@ -229,13 +238,12 @@ export function Signer({
       // step, status and fields that are current, not the stale ones. The
       // reload clears errors, so the reason is set after it.
       loadedDocId.current = null;
-      try {
-        await loadDocument(doc.doc_id);
-      } catch {
-        // Reported below with the signing error.
+      if (await loadDocument(doc.doc_id)) {
+        setError(`Signing failed: ${err}`);
+      } else {
+        // The reload failed too: the error view offers Reload.
+        setError(`Signing failed: ${err}. The document could not be reloaded.`);
       }
-      setPhase((p) => (p === "loading" || p === "signing" ? "review" : p));
-      setError(`Signing failed: ${err}`);
     }
   };
 
@@ -303,6 +311,19 @@ export function Signer({
       {phase === "error" && (
         <div style={{ ...styles.errorBanner, margin: "12px 16px 0" }} role="alert">
           {error}
+          {requestedDocId.current !== null && (
+            <button
+              type="button"
+              style={{ ...styles.cancelBtn, marginLeft: 8 }}
+              onClick={() => {
+                if (requestedDocId.current !== null) {
+                  void loadDocument(requestedDocId.current);
+                }
+              }}
+            >
+              Reload
+            </button>
+          )}
         </div>
       )}
       <div style={styles.pagesScroller} data-testid="pages">

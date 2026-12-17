@@ -379,6 +379,45 @@ describe("Director then witness ceremony", () => {
     expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
   });
 
+  it("a refused sign whose reload also fails offers Reload instead of a stale view", async () => {
+    // First load works; the reload after the refusal fails; Reload works.
+    const loads: (typeof CERT_STEP0 | Error)[] = [
+      CERT_STEP0,
+      new Error("network down"),
+      CERT_STEP1,
+    ];
+    const app = makeApp();
+    app.callServerTool = vi.fn(async (args) => {
+      app.calls.push(args);
+      if (args.name !== "pdf_signer.get_document") throw new Error("ceremony moved on");
+      const next = loads.shift();
+      if (next instanceof Error) throw next;
+      return { structuredContent: next };
+    });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2")
+    );
+    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+      target: { value: "Eito Miyamura" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+    await waitFor(() =>
+      expect(screen.getByText(/could not be reloaded/)).toBeInTheDocument()
+    );
+    // No stale signing form left behind the error.
+    expect(screen.queryByRole("button", { name: "Sign as Director" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
+    );
+    expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
+  });
+
   it("cancel after a signature asks in-app, then discards", async () => {
     const confirmSpy = vi.spyOn(window, "confirm");
     const app = makeApp({ "pdf_signer.get_document": { structuredContent: CERT_STEP1 } });

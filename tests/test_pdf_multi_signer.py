@@ -166,7 +166,7 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
             again.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
         )
         assert doc.status == repo.PDF_STATUS_SIGNED
-        sigs, status = _seal_status(doc.current_bytes)
+        sigs, _ = _seal_status(doc.current_bytes)
         assert [s.field_name for s in sigs] == ["MyMCP-Seal", "MyMCP-Seal-2"]
         # The first ceremony's evidence survives, kept apart from the new one.
         info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
