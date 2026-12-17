@@ -409,6 +409,6 @@ class PdfFormsConfig(BaseModel):
         default=15,
         ge=1,
         le=24 * 60,
-        description="Lifetime of pdf_export download links (mode='url').",
+        description="Lifetime of pdf_export download links.",
     )
     signing: PdfSigningConfig = Field(default_factory=PdfSigningConfig)

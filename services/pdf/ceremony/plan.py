@@ -34,7 +34,20 @@ class PdfSignatureRequestError(ModelFacingError):
 
 
 class PdfSignerStepError(ModelFacingError):
-    """A ceremony step was submitted with the wrong inputs for its signer."""
+    """A ceremony step or cancel was refused (the base of the two below).
+
+    Raised as-is for state the signer cannot fix by typing something else:
+    a stale step index, every signer already done, a witness ahead of the
+    person they attest, or signatures that landed unseen before a cancel.
+    """
+
+
+class PdfSignerInputError(PdfSignerStepError):
+    """The signer's own inputs were rejected; the same signer may try again."""
+
+
+class PdfNoCeremonyError(PdfSignerStepError):
+    """A cancel found no signing ceremony in progress on the document."""
 
 
 def plan_of(doc: PdfDocument) -> CeremonyPlan:

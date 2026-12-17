@@ -16,8 +16,7 @@ from models.pdf_forms import (
     PdfEditInput,
     SetFieldOp,
 )
-from services.pdf import forms_svc as pdf_forms_svc
-from services.pdf import repo
+from services.pdf import forms_svc, repo
 from services.pdf.edit_engine import PdfEditBatchError
 from services.pdf.forms_svc import PdfDocumentLockedError, PdfEditSignedSourceError
 from services.pdf.inspection import PdfEncryptedError, PdfNotAPdfError, inspect_pdf
@@ -127,7 +126,7 @@ class TestPdfOpen(PdfServiceTestBase):
 
 class TestPdfEdit(PdfServiceTestBase):
     def _edit(self, doc_id: str, ops, **kwargs):
-        return pdf_forms_svc.pdf_edit(
+        return forms_svc.pdf_edit(
             PdfEditInput(user_id="u1", doc_id=doc_id, ops=ops, **kwargs)
         )
 

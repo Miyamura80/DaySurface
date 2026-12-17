@@ -19,7 +19,7 @@ session_ttl_hours: 72
 url_fetch_timeout_seconds: 15
 url_fetch_max_redirects: 3
 
-# pdf_export {type: download, mode: url}: lifetime of the signed link.
+# pdf_export {type: download}: lifetime of the signed link.
 download_url_ttl_minutes: 15
 
 # Server-held sealing certificate (platform seal, DocuSign-style).

@@ -119,8 +119,13 @@ def _add_attachment(
     result and the filenames that were dropped.
     """
     parsed, message_id = _load_draft_for_attachment_edit(svc, draft_id)
-    current = _current_attachments(parsed)
-    kept = [a for a in current if replaces is None or a.get("filename") != replaces]
+    kept: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for att in _current_attachments(parsed):
+        if replaces is not None and att.get("filename") == replaces:
+            dropped.append(replaces)
+        else:
+            kept.append(att)
     uploads = [_existing_to_upload(svc, message_id, a) for a in kept]
     uploads.append(
         AttachmentUpload(
@@ -136,7 +141,7 @@ def _add_attachment(
         parsed=parsed,
         attachment_uploads=uploads,
     )
-    return result, [str(a.get("filename")) for a in current if a not in kept]
+    return result, dropped
 
 
 @service(

@@ -8,6 +8,7 @@ Revises: 019
 Create Date: 2026-12-16
 """
 
+import datetime as dt
 import uuid
 from collections.abc import Sequence
 
@@ -82,7 +83,69 @@ def _backfill_legacy_plans() -> None:
         )
 
 
+def _old_code_can_finish(signers: dict | None, completed: int) -> bool:
+    """Revision 019 signs one signer from ``placement``; nothing else survives."""
+    entries = (signers or {}).get("entries") or []
+    return len(entries) == 1 and completed == 0
+
+
+def _reopen_unfinishable_ceremonies() -> None:
+    """Before the columns go: reopen ceremonies revision 019 cannot finish.
+
+    A multi-signer ceremony, or one where someone already signed, would
+    otherwise stay ``awaiting_signature`` with ``placement`` pointing at the
+    first signer - and the old code would stamp the next person over the
+    signatures already there. Such rows go back to ``open`` with the bytes
+    the ceremony started from, and the audit trail says why.
+    """
+    docs = sa.table(
+        "pdf_documents",
+        sa.column("doc_id", sa.String),
+        sa.column("status", sa.String),
+        sa.column("placement", sa.JSON),
+        sa.column("audit", sa.JSON),
+        sa.column("current_bytes", sa.LargeBinary),
+        sa.column("presign_bytes", sa.LargeBinary),
+        sa.column("signers", sa.JSON),
+        sa.column("signers_completed", sa.Integer),
+    )
+    conn = op.get_bind()
+    rows = conn.execute(
+        sa.select(
+            docs.c.doc_id,
+            docs.c.signers,
+            docs.c.signers_completed,
+            docs.c.presign_bytes,
+            docs.c.audit,
+        ).where(docs.c.status == "awaiting_signature")
+    ).all()
+    now = dt.datetime.now(dt.UTC).isoformat()
+    for doc_id, signers, completed, presign, audit in rows:
+        if _old_code_can_finish(signers, completed or 0):
+            continue
+        values: dict = {
+            "status": "open",
+            # SQL NULL, not JSON null: a later re-upgrade backfills rows
+            # whose placement IS NOT NULL.
+            "placement": sa.null(),
+            "audit": [
+                *(audit or []),
+                {
+                    "at": now,
+                    "event": "sign_aborted",
+                    "reason": "migration_020_downgrade",
+                    "channel": "migration",
+                    "discarded_signatures": completed or 0,
+                },
+            ],
+        }
+        if presign is not None:
+            values["current_bytes"] = presign
+        conn.execute(docs.update().where(docs.c.doc_id == doc_id).values(**values))
+
+
 def downgrade() -> None:
+    _reopen_unfinishable_ceremonies()
     op.drop_column("pdf_documents", "ceremony_id")
     op.drop_column("pdf_documents", "presign_bytes")
     op.drop_column("pdf_documents", "signers_completed")

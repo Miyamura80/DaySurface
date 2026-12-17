@@ -413,6 +413,13 @@ class PdfSignerDocument(BaseModel):
     current_signer: int | None = Field(
         default=None, description="Index of the signer whose turn it is"
     )
+    ceremony_id: str | None = Field(
+        default=None,
+        description=(
+            "The ceremony this view belongs to; the app sends it back with "
+            "every sign/cancel so a stale view cannot act on a newer ceremony"
+        ),
+    )
     data_base64: str
 
 

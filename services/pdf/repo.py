@@ -115,6 +115,17 @@ class PdfCeremonyReplacedError(PdfDocumentError):
         )
 
 
+class PdfCeremonyEndedError(PdfDocumentError):
+    """A ceremony write found the document no longer awaiting signatures."""
+
+    def __init__(self, *, doc_id: str, current: str) -> None:
+        self.current = current
+        super().__init__(
+            f"Document {doc_id!r} is {current!r}, not awaiting signatures: its "
+            "signing ceremony already ended (signed, cancelled or expired)."
+        )
+
+
 @dataclass(frozen=True)
 class CeremonyUpdate:
     """Multi-signer column changes for :func:`update_document`.
@@ -174,14 +185,54 @@ def create_document(
     return doc
 
 
+_BYTE_COLUMNS = (
+    defer(PdfDocument.original_bytes),
+    defer(PdfDocument.current_bytes),
+    defer(PdfDocument.presign_bytes),
+)
+
+
 def load_document(doc_id: str, user_id: str) -> PdfDocument:
     """Load a session scoped to its owner; raises if missing or foreign."""
+    return _load(doc_id, user_id, metadata_only=False)
+
+
+def load_document_meta(doc_id: str, user_id: str) -> PdfDocument:
+    """Like :func:`load_document` without the PDF bytes (status, plan, ids).
+
+    For callers that only read state between steps; touching
+    ``original_bytes``/``current_bytes``/``presign_bytes`` on the result
+    raises, since the row is detached.
+    """
+    return _load(doc_id, user_id, metadata_only=True)
+
+
+def load_document_for_link(doc_id: str) -> PdfDocument:
+    """Load by id alone - ONLY for a verified download link.
+
+    The link's HMAC proves the server minted it for this document, and the
+    caller (``services/pdf/download.py``) then checks the owner tag in it
+    against the row's owner. Everything else loads scoped to its owner.
+    """
     with use_db_session() as session:
         doc = (
             session.query(PdfDocument)
-            .filter(PdfDocument.doc_id == doc_id, PdfDocument.user_id == user_id)
+            .filter(PdfDocument.doc_id == doc_id)
             .one_or_none()
         )
+    if doc is None:
+        raise PdfDocumentNotFoundError(doc_id)
+    return doc
+
+
+def _load(doc_id: str, user_id: str, *, metadata_only: bool) -> PdfDocument:
+    with use_db_session() as session:
+        query = session.query(PdfDocument)
+        if metadata_only:
+            query = query.options(*_BYTE_COLUMNS)
+        doc = query.filter(
+            PdfDocument.doc_id == doc_id, PdfDocument.user_id == user_id
+        ).one_or_none()
     if doc is None:
         raise PdfDocumentNotFoundError(doc_id)
     return doc
@@ -200,52 +251,45 @@ def _ceremony_values(ceremony: CeremonyUpdate) -> dict[str, Any]:
     return values
 
 
-def _ceremony_cas(query, doc: PdfDocument, ceremony: CeremonyUpdate | None):
-    """Check and filter on the ceremony's expected status / step counter."""
+def _ceremony_conflict(
+    row: PdfDocument, ceremony: CeremonyUpdate | None
+) -> PdfDocumentError | None:
+    """Which ``expect_*`` condition ``row`` breaks, if any - the ONE ruling.
+
+    Used before the write and again on the re-read after a lost race, so the
+    two can never disagree. Most specific first: a replaced ceremony, then a
+    moved-on step, then an ended ceremony.
+    """
+    if ceremony is None:
+        return None
+    if (
+        ceremony.expect_ceremony_id is not None
+        and row.ceremony_id != ceremony.expect_ceremony_id
+    ):
+        return PdfCeremonyReplacedError(row.doc_id)
+    expected = ceremony.expect_signers_completed
+    if expected is not None and row.signers_completed != expected:
+        return PdfCeremonyStepConflictError(
+            doc_id=row.doc_id, expected=expected, actual=row.signers_completed
+        )
+    if ceremony.expect_status is not None and row.status != ceremony.expect_status:
+        return PdfCeremonyEndedError(doc_id=row.doc_id, current=row.status)
+    return None
+
+
+def _ceremony_filters(query, ceremony: CeremonyUpdate | None):
+    """The SQL side of the same conditions (the compare-and-set predicate)."""
     if ceremony is None:
         return query
     if ceremony.expect_status is not None:
-        if doc.status != ceremony.expect_status:
-            raise PdfInvalidTransitionError(
-                doc_id=doc.doc_id,
-                current=doc.status,
-                requested=ceremony.expect_status.value,
-            )
         query = query.filter(PdfDocument.status == ceremony.expect_status.value)
     if ceremony.expect_ceremony_id is not None:
-        if doc.ceremony_id != ceremony.expect_ceremony_id:
-            raise PdfCeremonyReplacedError(doc.doc_id)
         query = query.filter(PdfDocument.ceremony_id == ceremony.expect_ceremony_id)
-    expected = ceremony.expect_signers_completed
-    if expected is not None:
-        if doc.signers_completed != expected:
-            raise PdfCeremonyStepConflictError(
-                doc_id=doc.doc_id, expected=expected, actual=doc.signers_completed
-            )
-        query = query.filter(PdfDocument.signers_completed == expected)
-    return query
-
-
-def _lost_race_error(
-    fresh: PdfDocument, new_status: PdfDocStatus | None, ceremony: CeremonyUpdate | None
-) -> PdfDocumentError:
-    """The error for a CAS write that matched no row (a concurrent writer won)."""
-    if (
-        ceremony is not None
-        and ceremony.expect_ceremony_id is not None
-        and fresh.ceremony_id != ceremony.expect_ceremony_id
-    ):
-        return PdfCeremonyReplacedError(fresh.doc_id)
-    expected = ceremony.expect_signers_completed if ceremony else None
-    if expected is not None and fresh.signers_completed != expected:
-        return PdfCeremonyStepConflictError(
-            doc_id=fresh.doc_id, expected=expected, actual=fresh.signers_completed
+    if ceremony.expect_signers_completed is not None:
+        query = query.filter(
+            PdfDocument.signers_completed == ceremony.expect_signers_completed
         )
-    return PdfInvalidTransitionError(
-        doc_id=fresh.doc_id,
-        current=fresh.status,
-        requested=new_status.value if new_status is not None else "?",
-    )
+    return query
 
 
 def _build_update_values(
@@ -339,6 +383,8 @@ def update_document(
             raise PdfDocumentNotFoundError(doc_id)
         if audit_only_if_status is not None and doc.status != audit_only_if_status:
             return doc  # condition not met - deliberately write nothing
+        if conflict := _ceremony_conflict(doc, ceremony):
+            raise conflict
         observed_status = doc.status
         values = _build_update_values(
             doc,
@@ -355,7 +401,7 @@ def update_document(
         if new_status is not None or audit_only_if_status is not None:
             # CAS: only the writer that still sees the observed status wins.
             query = query.filter(PdfDocument.status == observed_status)
-        query = _ceremony_cas(query, doc, ceremony)
+        query = _ceremony_filters(query, ceremony)
         updated = query.update(values, synchronize_session=False)
         if updated == 0:
             session.rollback()
@@ -370,7 +416,11 @@ def update_document(
                 raise PdfDocumentNotFoundError(doc_id)
             if audit_only_if_status is not None and "status" not in values:
                 return fresh
-            raise _lost_race_error(fresh, new_status, ceremony)
+            raise _ceremony_conflict(fresh, ceremony) or PdfInvalidTransitionError(
+                doc_id=fresh.doc_id,
+                current=fresh.status,
+                requested=new_status.value if new_status is not None else "?",
+            )
         session.commit()
         session.refresh(doc)
     return doc
@@ -408,11 +458,7 @@ def list_documents(
     with use_db_session() as session:
         query = (
             session.query(PdfDocument)
-            .options(
-                defer(PdfDocument.original_bytes),
-                defer(PdfDocument.current_bytes),
-                defer(PdfDocument.presign_bytes),
-            )
+            .options(*_BYTE_COLUMNS)
             .filter(PdfDocument.user_id == user_id)
         )
         if status is not None:

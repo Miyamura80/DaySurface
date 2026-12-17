@@ -1,0 +1,154 @@
+"""Migration 020 (multi-party signing) run for real, both directions.
+
+Seeds revision-019 rows, upgrades and checks the backfilled plans load; then
+puts rows mid-ceremony and downgrades, checking nothing is left for the old
+code to stamp over. Runs ``alembic`` in a subprocess against a temp SQLite
+file, like ``test_curation_migration.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from models.pdf_signing import CeremonyPlan
+from tests.test_template import slow_test
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_NOW = "2026-12-16T12:00:00+00:00"
+_SIGNED_AUDIT = {
+    "event": "signed",
+    "at": _NOW,
+    "typed_name": "A B",
+    "signed_at_utc": _NOW,
+    "document_sha256": "ab" * 32,
+    "consent": True,
+    "channel": "app",
+    "confirmed_via_elicitation": False,
+    "filename": "a.pdf",
+}
+
+
+def _alembic(db_uri: str, *args: str) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=_REPO_ROOT,
+        env={
+            "BACKEND_DB_URI": db_uri,
+            "DEV_ENV": "local",
+            "PATH": os.environ.get("PATH", ""),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        pytest.fail(f"alembic {' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}")
+
+
+def _insert(conn, doc_id: str, status: str, *, placement=None, audit=()):
+    conn.execute(
+        text(
+            "INSERT INTO pdf_documents (doc_id, user_id, status, filename, "
+            "original_bytes, current_bytes, page_count, source_ref, placement, "
+            "audit, created_at, updated_at) VALUES (:d, 'u1', :s, 'a.pdf', "
+            ":b, :b, 1, '{}', :p, :a, :t, :t)"
+        ),
+        {
+            "d": doc_id,
+            "s": status,
+            "b": b"%PDF-original",
+            "p": json.dumps(placement) if placement is not None else None,
+            "a": json.dumps(list(audit)),
+            "t": _NOW,
+        },
+    )
+
+
+def _row(conn, doc_id: str) -> dict:
+    return dict(
+        conn.execute(
+            text("SELECT * FROM pdf_documents WHERE doc_id = :d"), {"d": doc_id}
+        )
+        .mappings()
+        .one()
+    )
+
+
+@slow_test
+def test_upgrade_backfills_plans_and_downgrade_reopens_mid_ceremony(tmp_path):
+    db_uri = f"sqlite:///{tmp_path / 'pdf_mig.db'}"
+    engine = create_engine(db_uri)
+    place = {"field_name": "signature"}
+
+    _alembic(db_uri, "upgrade", "019")
+    with engine.begin() as conn:
+        _insert(conn, "open", "open")
+        _insert(conn, "awaiting", "awaiting_signature", placement=place)
+        _insert(conn, "signed", "signed", placement=place, audit=[_SIGNED_AUDIT])
+
+    _alembic(db_uri, "upgrade", "020")
+    with engine.begin() as conn:
+        assert _row(conn, "open")["signers"] is None
+        awaiting = _row(conn, "awaiting")
+        plan = CeremonyPlan.load(json.loads(awaiting["signers"]))
+        assert plan.legacy and plan.count == 1
+        assert plan.entries[0].placement.field_name == "signature"
+        assert awaiting["signers_completed"] == 0 and awaiting["ceremony_id"]
+        signed = _row(conn, "signed")
+        signed_plan = CeremonyPlan.load(json.loads(signed["signers"]))
+        assert signed_plan.entries[0].signed is not None
+        assert signed_plan.entries[0].signed.typed_name == "A B"
+        assert signed["signers_completed"] == 1 and signed["ceremony_id"] is None
+
+        # A director-then-witness ceremony with the director already signed.
+        two = {
+            "legacy": False,
+            "entries": [
+                {"role": "director", "label": "Director", "placement": place},
+                {"role": "witness", "label": "Witness", "placement": place},
+            ],
+        }
+        _insert(conn, "mid", "awaiting_signature", placement=place)
+        conn.execute(
+            text(
+                "UPDATE pdf_documents SET signers = :s, signers_completed = 1, "
+                "current_bytes = :stamped, presign_bytes = :clean, "
+                "ceremony_id = :c WHERE doc_id = 'mid'"
+            ),
+            {
+                "s": json.dumps(two),
+                "stamped": b"%PDF-director-stamped",
+                "clean": b"%PDF-original",
+                "c": uuid.uuid4().hex,
+            },
+        )
+
+    _alembic(db_uri, "downgrade", "019")
+    with engine.begin() as conn:
+        mid = _row(conn, "mid")
+        assert mid["status"] == "open"
+        assert mid["current_bytes"] == b"%PDF-original"
+        assert mid["placement"] is None  # SQL NULL, not the JSON 'null'
+        last = json.loads(mid["audit"])[-1]
+        assert last["reason"] == "migration_020_downgrade"
+        assert last["discarded_signatures"] == 1
+        # A one-signer request nobody has signed is one the old code finishes.
+        untouched = _row(conn, "awaiting")
+        assert untouched["status"] == "awaiting_signature"
+        assert json.loads(untouched["placement"]) == place
+        assert "signers" not in untouched
+        assert _row(conn, "signed")["status"] == "signed"
+
+    # Upgrading again must not resurrect a plan for the reopened row.
+    _alembic(db_uri, "upgrade", "020")
+    with engine.begin() as conn:
+        assert _row(conn, "mid")["signers"] is None
+        assert _row(conn, "awaiting")["signers"] is not None

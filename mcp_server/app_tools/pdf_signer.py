@@ -48,7 +48,7 @@ from services.pdf.ceremony import (
     stamp_rect_for,
     wording,
 )
-from services.pdf.repo import load_document
+from services.pdf.repo import PdfCeremonyReplacedError, load_document
 from services.pdf.signing import validate_ceremony
 
 _APP_META = {"ui": {"visibility": ["app"]}}
@@ -87,6 +87,7 @@ def get_document(doc_id: str, user_id: str = "") -> PdfSignerDocument:
         page_count=doc.page_count,
         signers=signers,
         current_signer=current,
+        ceremony_id=doc.ceremony_id,
         data_base64=base64.b64encode(doc.current_bytes).decode("ascii"),
     )
 
@@ -94,7 +95,10 @@ def get_document(doc_id: str, user_id: str = "") -> PdfSignerDocument:
 class _SignConfirmation(BaseModel):
     """Host-native confirmation schema (flat primitives only, per spec)."""
 
-    confirm: bool = Field(description="Sign the document now")
+    # Defaults to False like the elicitation fallback's checkboxes: some
+    # hosts leave an unticked box out of the answer altogether, which must
+    # read as "not confirmed", not fail validation.
+    confirm: bool = Field(default=False, description="Sign the document now")
 
 
 @mcp.tool(
@@ -103,17 +107,21 @@ class _SignConfirmation(BaseModel):
         "Complete the current signer's step of the signing ceremony (called "
         "by the signing app after that signer typed their full legal name and "
         "ticked the consent box; a witness also gives their address and "
-        "confirms they were present). The last step seals the document."
+        "confirms they were present). ceremony_id and signer_index are what "
+        "the app was shown by get_document; a step aimed at a ceremony or "
+        "signer that is no longer current is refused. The last step seals "
+        "the document."
     ),
     meta=_APP_META,
 )
 async def sign(
     ctx: Context,
     doc_id: str,
+    ceremony_id: str,
+    signer_index: int,
     typed_name: str,
     consent: bool = False,
     user_id: str = "",
-    signer_index: int | None = None,
     witness: WitnessInput | None = None,
 ) -> PdfSignResult:
     uid = guard_user_id(user_id)
@@ -123,6 +131,9 @@ async def sign(
     # re-runs it on a fresh row after the (arbitrarily long) confirmation.
     doc = load_document(doc_id, uid)
     name = validate_ceremony(doc, typed_name, consent)
+    if doc.ceremony_id != ceremony_id:
+        # Before the host dialog: a stale view must not even ask.
+        raise PdfCeremonyReplacedError(doc_id)
     confirmed = False
     # Declared-capability + back-channel gate, never attempt-when-unknown:
     # on 2026-07-28 (no server-initiated requests) and under stateless legacy
@@ -183,6 +194,7 @@ async def sign(
         confirmed_via_elicitation=confirmed,
         signer_index=signer_index,
         witness=witness,
+        expect_ceremony=ceremony_id,
     )
     plan = plan_of(signed_doc)
     if signed_doc.status != PdfDocStatus.SIGNED:
@@ -216,14 +228,15 @@ def _confirmation_message(doc, name: str) -> str:
     description=(
         "Cancel the signing ceremony (called by the signing app); the "
         "document returns to 'open' and can be edited again. Signatures "
-        "already given in this ceremony are discarded. signed_count is how "
-        "many signatures the app showed: if more exist by now, the cancel is "
-        "refused so they are seen before being discarded."
+        "already given in this ceremony are discarded. ceremony_id and "
+        "signed_count are what the app showed: a cancel aimed at a newer "
+        "ceremony is refused, and so is one made after more signatures "
+        "landed, so they are seen before being discarded."
     ),
     meta=_APP_META,
 )
 def cancel(
-    doc_id: str, user_id: str = "", signed_count: int | None = None
+    doc_id: str, ceremony_id: str, signed_count: int, user_id: str = ""
 ) -> PdfSignerCancelResult:
     uid = guard_user_id(user_id)
     cancel_ceremony(
@@ -232,5 +245,6 @@ def cancel(
         reason="user_cancelled_in_app",
         channel="app",
         expect_signed=signed_count,
+        expect_ceremony=ceremony_id,
     )
     return PdfSignerCancelResult(doc_id=doc_id, status="open")

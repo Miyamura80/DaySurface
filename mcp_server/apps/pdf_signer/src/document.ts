@@ -52,6 +52,9 @@ export type SignerDocument = {
   // share one geometry.
   signers?: SignerStep[];
   current_signer?: number | null;
+  // The ceremony this view belongs to. Sent back with every sign/cancel so
+  // a view left open from a cancelled ceremony cannot act on a newer one.
+  ceremony_id?: string | null;
   data_base64: string;
 };
 

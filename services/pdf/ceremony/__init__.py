@@ -14,7 +14,9 @@ whether the legacy one-signer stamp and audit format applies.
 """
 
 from services.pdf.ceremony.plan import (
+    PdfNoCeremonyError,
     PdfSignatureRequestError,
+    PdfSignerInputError,
     PdfSignerStepError,
     open_ceremony,
     plan_of,
@@ -28,7 +30,9 @@ from services.pdf.ceremony.steps import (
 from services.pdf.ceremony.wording import guidance
 
 __all__ = [
+    "PdfNoCeremonyError",
     "PdfSignatureRequestError",
+    "PdfSignerInputError",
     "PdfSignerStepError",
     "cancel_ceremony",
     "guidance",

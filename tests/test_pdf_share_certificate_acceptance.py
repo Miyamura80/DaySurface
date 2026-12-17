@@ -149,7 +149,13 @@ class TestShareCertificateAcceptance(PdfSigningTestBase):
         ctx.configure_mock(**{"session.check_client_capability.return_value": False})
         step = asyncio.run(
             app_tools.sign(
-                ctx, opened.doc_id, DIRECTOR, consent=True, user_id="u1", signer_index=0
+                ctx,
+                opened.doc_id,
+                ceremony_id=self._ceremony(opened.doc_id),
+                signer_index=0,
+                typed_name=DIRECTOR,
+                consent=True,
+                user_id="u1",
             )
         )
         assert step.status == "step_signed"
@@ -181,10 +187,11 @@ class TestShareCertificateAcceptance(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 opened.doc_id,
-                WITNESS,
+                ceremony_id=self._ceremony(opened.doc_id),
+                signer_index=1,
+                typed_name=WITNESS,
                 consent=True,
                 user_id="u1",
-                signer_index=1,
                 witness=WitnessInput(address=ADDRESS, present=True),
             )
         )

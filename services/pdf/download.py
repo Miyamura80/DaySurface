@@ -1,11 +1,14 @@
-"""``download`` destination for pdf_export: a signed link, or raw bytes.
+"""``download`` destination for pdf_export: a short-lived signed link.
 
-A link is a capability: ``/pdf/download/<token>`` serves the document to
+The bytes never enter the model's context (FR-10); only the link does. A
+link is a capability: ``/pdf/download/<token>`` serves the document to
 whoever holds it until it expires, without a login (the person clicking it
 is usually in a browser, not an MCP client). The token is
-``base64url(payload).base64url(HMAC-SHA256)`` over the doc id, owner,
-filename, expiry AND the SHA-256 of the exported bytes - so a link minted
-for one version of a document can never serve a later edit of it.
+``base64url(payload).base64url(HMAC-SHA256)`` over the doc id, a keyed hash
+of the owner (never the user id itself: URLs land in browser history and
+proxy logs), filename, expiry AND the SHA-256 of the exported bytes - so a
+link minted for one version of a document can never serve a later edit of
+it.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import DownloadDestination, PdfDelivery, PdfDownload
 from services import ModelFacingError
 from services.pdf.ports import ExportContext, register_destination_handler
-from services.pdf.repo import load_document
+from services.pdf.repo import load_document_for_link
 
 DOWNLOAD_PATH = "/pdf/download/"
 
@@ -47,6 +50,11 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def _owner_tag(user_id: str) -> str:
+    """Opaque, keyed stand-in for the owner: binds the link without naming them."""
+    return _b64(hmac.new(_key(), b"owner:" + user_id.encode(), "sha256").digest()[:16])
+
+
 def mint_token(
     *, doc_id: str, user_id: str, filename: str, data: bytes, expires: dt.datetime
 ) -> str:
@@ -54,7 +62,7 @@ def mint_token(
         json.dumps(
             {
                 "d": doc_id,
-                "u": user_id,
+                "o": _owner_tag(user_id),
                 "f": filename,
                 "h": hashlib.sha256(data).hexdigest(),
                 "e": int(expires.timestamp()),
@@ -85,7 +93,11 @@ def verify_token(token: str, *, now: dt.datetime | None = None) -> dict[str, Any
 def open_download(token: str) -> tuple[PdfDocument, str]:
     """Resolve a link to (document, filename); refuses if the bytes changed."""
     claims = verify_token(token)
-    doc = load_document(str(claims["d"]), str(claims["u"]))
+    doc = load_document_for_link(str(claims["d"]))
+    if not hmac.compare_digest(_owner_tag(doc.user_id), str(claims.get("o", ""))):
+        # The doc id was re-used by another owner (or the claim is missing):
+        # answer exactly like a missing document.
+        raise PdfDownloadLinkError("This download link is not valid.")
     if hashlib.sha256(doc.current_bytes).hexdigest() != claims["h"]:
         raise PdfDownloadLinkError(
             "The document changed after this link was made; export it again."

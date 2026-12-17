@@ -39,7 +39,13 @@ from models.pdf_signing import (
     WitnessInput,
     witness_statement,
 )
-from services.pdf.ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
+from services.pdf.ceremony.plan import (
+    ADDRESS_MAX_LINES,
+    PdfNoCeremonyError,
+    PdfSignerInputError,
+    PdfSignerStepError,
+    plan_of,
+)
 from services.pdf.edit_engine import apply_ops
 from services.pdf.overlay import unencodable_pdf_text
 from services.pdf.repo import (
@@ -76,23 +82,23 @@ def _check_witness(
             "signs after them."
         )
     if given is None or not given.present:
-        raise PdfSignerStepError(
+        raise PdfSignerInputError(
             "The witness must confirm: " + witness_statement(attested.typed_name)
         )
     if _norm(name) == _norm(attested.typed_name):
-        raise PdfSignerStepError(
+        raise PdfSignerInputError(
             "A witness cannot be the person whose signature they attest. A "
             "different person must type their own name as the witness."
         )
     clean = " ".join(given.address.split())
     if not clean:
-        raise PdfSignerStepError("The witness must give their full address.")
+        raise PdfSignerInputError("The witness must give their full address.")
     if len(clean) > _ADDRESS_MAX_CHARS:
-        raise PdfSignerStepError(
+        raise PdfSignerInputError(
             f"The witness address is over {_ADDRESS_MAX_CHARS} characters."
         )
     if bad := unencodable_pdf_text(clean):
-        raise PdfSignerStepError(
+        raise PdfSignerInputError(
             f"The witness address contains characters the stamp cannot render: "
             f"{bad!r}. Use a Latin-script form of the address."
         )
@@ -100,7 +106,7 @@ def _check_witness(
     if plan.entries[index].stamps_address:
         lines = textwrap.wrap(f"Address: {clean}", _ADDRESS_WRAP)
         if len(lines) > ADDRESS_MAX_LINES:
-            raise PdfSignerStepError(
+            raise PdfSignerInputError(
                 "The witness address is too long to stamp under the signature "
                 f"(max {ADDRESS_MAX_LINES} lines). Shorten it."
             )
@@ -165,16 +171,22 @@ def sign_step(
     confirmed_via_elicitation: bool,
     signer_index: int | None = None,
     witness: WitnessInput | None = None,
+    expect_ceremony: str | None = None,
 ) -> tuple[PdfDocument, SignerAudit]:
     """Sign the current signer's step; seals on the last. Returns (doc, audit).
 
     ``signer_index`` (when given) must equal the current step - a stale
     submission from a UI that has not caught up is refused rather than
-    applied to the wrong signer. Synchronous and CPU/IO-heavy: async callers
-    wrap it in ``asyncio.to_thread``. Reloads the row by id so the bytes
+    applied to the wrong signer. ``expect_ceremony`` (the ceremony id the
+    caller was shown) refuses a step aimed at a ceremony that has since been
+    cancelled or replaced, even when the step index happens to match.
+    Synchronous and CPU/IO-heavy: async callers wrap it in
+    ``asyncio.to_thread``. Reloads the row by id so the bytes
     signed are the bytes that exist after any (long) host confirmation.
     """
     doc = load_document(doc_id, user_id)
+    if expect_ceremony is not None and doc.ceremony_id != expect_ceremony:
+        raise PdfCeremonyReplacedError(doc_id)
     name = validate_ceremony(doc, typed_name, consent)
     plan = plan_of(doc)
     index = plan.current(doc.signers_completed)
@@ -191,7 +203,7 @@ def sign_step(
     if entry.role == "witness":
         attestation, stamped_lines = _check_witness(plan, index, name, witness)
     elif witness is not None and (witness.present or witness.address.strip()):
-        raise PdfSignerStepError(
+        raise PdfSignerInputError(
             f"Signer {index + 1} ({entry.label}) is not a witness: only a "
             "witness step takes an address or a presence confirmation."
         )
@@ -282,7 +294,7 @@ def cancel_ceremony(
         if expect_ceremony is not None and doc.ceremony_id != expect_ceremony:
             raise PdfCeremonyReplacedError(doc_id)
         if doc.status != PdfDocStatus.AWAITING_SIGNATURE:
-            raise PdfSignerStepError(
+            raise PdfNoCeremonyError(
                 f"Document {doc_id!r} is {doc.status}, not awaiting signatures, "
                 "so there is no signing ceremony to cancel."
             )
@@ -292,7 +304,7 @@ def cancel_ceremony(
                 f"{completed} signature(s) now exist on this document, not "
                 f"{expect_signed}. Reload the signing UI before cancelling."
             )
-        plan = plan_of(doc).reset().dump() if doc.signers else None
+        plan = plan_of(doc).reset().dump()
         try:
             return update_document(
                 doc_id,

@@ -21,9 +21,7 @@ from models.pdf_forms import (
     PdfExportInput,
 )
 from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
-from services.pdf import forms_svc as pdf_forms_svc
-from services.pdf import repo
-from services.pdf import signing as pdf_signing
+from services.pdf import forms_svc, repo, signing
 from services.pdf.forms_svc import (
     PdfExportStateError,
     pdf_export,
@@ -70,6 +68,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -92,6 +92,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -111,6 +113,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -123,31 +127,41 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
     def test_sign_requires_consent_and_name(self):
         doc_id = self._open_awaiting()
         ctx = _mock_ctx(can_elicit=False)
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             asyncio.run(
                 app_tools.sign(
                     ctx,
                     doc_id=doc_id,
+                    ceremony_id=self._ceremony(doc_id),
+                    signer_index=0,
                     typed_name="Eito",
                     consent=False,
                     user_id="u1",
                 )
             )
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             asyncio.run(
                 app_tools.sign(
-                    ctx, doc_id=doc_id, typed_name="  ", consent=True, user_id="u1"
+                    ctx,
+                    doc_id=doc_id,
+                    ceremony_id=self._ceremony(doc_id),
+                    signer_index=0,
+                    typed_name="  ",
+                    consent=True,
+                    user_id="u1",
                 )
             )
 
     def test_sign_wrong_state_rejected(self):
         opened = self._open(make_acroform_pdf())
         ctx = _mock_ctx(can_elicit=False)
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             asyncio.run(
                 app_tools.sign(
                     ctx,
                     doc_id=opened.doc_id,
+                    ceremony_id="",
+                    signer_index=0,
                     typed_name="Eito",
                     consent=True,
                     user_id="u1",
@@ -156,7 +170,9 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
 
     def test_cancel_returns_document_to_open(self):
         doc_id = self._open_awaiting()
-        result = app_tools.cancel(doc_id, user_id="u1")
+        result = app_tools.cancel(
+            doc_id, ceremony_id=self._ceremony(doc_id), signed_count=0, user_id="u1"
+        )
         assert result.status == "open"
         doc = repo.load_document(doc_id, "u1")
         assert doc.status == repo.PDF_STATUS_OPEN
@@ -266,7 +282,7 @@ class TestPdfExport(PdfSigningTestBase):
             )
 
         return delivered, patch.object(
-            pdf_forms_svc, "deliver_to_destination", side_effect=_handler
+            forms_svc, "deliver_to_destination", side_effect=_handler
         )
 
     def test_export_filled_document_defaults_filename(self):

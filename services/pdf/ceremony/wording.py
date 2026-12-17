@@ -164,3 +164,31 @@ def failed_because(reason: str) -> str:
 
 def retries_exhausted(attempts: int) -> str:
     return failed_because(f"The signer's inputs were rejected {attempts} times.")
+
+
+# When a rollback could not be done (the ceremony had already moved on, or
+# the cancel itself failed), the guidance describes the state that is real.
+def still_locked(plan: CeremonyPlan, completed: int) -> str:
+    """This run's ceremony is still in progress and could not be cancelled."""
+    line = status_line(plan, completed) or "awaiting signature"
+    return (
+        "This signing attempt ended early and could not be cancelled, so the "
+        f"document is still locked ({line}). Call pdf_request_signature "
+        "again to continue the ceremony with the remaining signers."
+    )
+
+
+def replaced(plan: CeremonyPlan, completed: int) -> str:
+    """A newer signing request took over the document while this one ran."""
+    line = status_line(plan, completed) or "awaiting signature"
+    return (
+        "This signing attempt was replaced by a newer signing request for "
+        f"the same document, which is still in progress ({line}). Nothing "
+        "from this attempt was kept."
+    )
+
+
+REOPENED_ELSEWHERE = (
+    "This signing attempt ended early; the ceremony had already been "
+    "cancelled elsewhere, so the document is editable again."
+)

@@ -28,9 +28,9 @@ a signature.
               └───────────────────────────────────────────┘ ┌─────────────┐
               ┌───────────────────────────────────────────┐ │ pdf_signer  │
   App-only    │ pdf_signer.get_document(doc_id)           │◄┤ app: review │
-  (iframe,    │ pdf_signer.sign(doc_id, typed_name,       │◄┤ all pages,  │
-  never for   │   consent, signer_index, witness_...)     │ │ each signer │
-  the LLM)    │ pdf_signer.cancel(doc_id)                 │◄┤ types, signs│
+  (iframe,    │ pdf_signer.sign(doc_id, ceremony_id,      │◄┤ all pages,  │
+  never for   │   signer_index, typed_name, witness, ...) │ │ each signer │
+  the LLM)    │ pdf_signer.cancel(doc_id, ceremony_id, n) │◄┤ types, signs│
               └───────────────────────────────────────────┘ └─────────────┘
 ```
 

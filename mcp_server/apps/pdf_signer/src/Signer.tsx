@@ -130,7 +130,10 @@ export function Signer({
   const isWitness = current?.role === "witness";
   const multi = steps.length > 1;
   const signedCount = steps.filter((s) => s.status === "signed").length;
+  const ceremonyId = doc?.ceremony_id ?? null;
   const canSign =
+    current !== null &&
+    ceremonyId !== null &&
     typedName.trim().length > 0 &&
     consent &&
     phase === "review" &&
@@ -144,7 +147,7 @@ export function Signer({
   };
 
   const handleSign = async () => {
-    if (!doc || !canSign) return;
+    if (!doc || !canSign || current === null || ceremonyId === null) return;
     setPhase("signing");
     setError(null);
     try {
@@ -152,9 +155,12 @@ export function Signer({
         name: "pdf_signer.sign",
         arguments: {
           doc_id: doc.doc_id,
+          // What this view was shown: the server refuses a step aimed at a
+          // ceremony or signer that is no longer current.
+          ceremony_id: ceremonyId,
+          signer_index: current.index,
           typed_name: typedName.trim(),
           consent,
-          ...(current ? { signer_index: current.index } : {}),
           ...(isWitness
             ? { witness: { address: address.trim(), present } }
             : {}),
@@ -204,7 +210,7 @@ export function Signer({
   };
 
   const handleCancel = async () => {
-    if (!doc) return;
+    if (!doc || ceremonyId === null) return;
     if (signedCount > 0 && !confirmingCancel) {
       setConfirmingCancel(true);
       return;
@@ -214,7 +220,11 @@ export function Signer({
       const raw = await mcpApp.callServerTool({
         name: "pdf_signer.cancel",
         // What the user was shown: the server refuses if more have signed since.
-        arguments: { doc_id: doc.doc_id, signed_count: signedCount },
+        arguments: {
+          doc_id: doc.doc_id,
+          ceremony_id: ceremonyId,
+          signed_count: signedCount,
+        },
       });
       // A resolved-but-error tool result (isError) must not show as
       // cancelled: only the server confirming status "open" reopens the doc.

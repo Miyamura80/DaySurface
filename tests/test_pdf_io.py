@@ -9,6 +9,7 @@
 
 import base64
 import datetime as dt
+import json
 import socket
 import time
 from unittest.mock import patch
@@ -241,6 +242,28 @@ class TestDownloadDestination(PdfSigningTestBase):
         payload, _, _ = token.partition(".")
         assert client.get(f"/pdf/download/{payload}.AAAA").status_code == 404
         assert client.get("/pdf/download/garbage").status_code == 404
+
+    def test_link_does_not_reveal_the_user_id(self):
+        opened = self._open(_PDF)
+        token = self._export(opened.doc_id).download.url.rsplit("/", 1)[-1]
+        payload = token.partition(".")[0]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+        assert "u1" not in json.dumps(claims)
+        assert set(claims) == {"d", "o", "f", "h", "e"}
+
+    def test_link_for_another_owner_is_refused(self):
+        # A validly signed link whose owner tag is not the document's owner.
+        opened = self._open(_PDF)
+        token = download.mint_token(
+            doc_id=opened.doc_id,
+            user_id="someone-else",
+            filename="a.pdf",
+            data=_PDF,
+            expires=dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5),
+        )
+        assert TestClient(_app()).get(f"/pdf/download/{token}").status_code == 404
 
 
 def _app():

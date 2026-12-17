@@ -159,9 +159,19 @@ const PDF_SIGNER_DOC = {
   filename: "nda.pdf",
   status: "awaiting_signature",
   page_count: 1,
-  stamp_page: 1,
-  // From services.pdf.signing.resolve_stamp_rect for placement (1, 140, 545).
-  stamp_rect: [140.0, 541.0, 340.0, 577.0],
+  current_signer: 0,
+  ceremony_id: "ceremony-fixture-1",
+  signers: [
+    {
+      index: 0,
+      role: "signer",
+      label: "Signer",
+      status: "awaiting",
+      stamp_page: 1,
+      // From services.pdf.signing.resolve_stamp_rect for placement (1, 140, 545).
+      stamp_rect: [140.0, 541.0, 340.0, 577.0],
+    },
+  ],
   data_base64: NDA_FILLED_B64,
 };
 

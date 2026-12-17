@@ -11,9 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from models.pdf_signing import SignaturePlacement
-from services.pdf import ceremony as pdf_ceremony
-from services.pdf import repo
-from services.pdf import signing as pdf_signing
+from services.pdf import ceremony, repo, signing
 from services.pdf.ceremony import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
@@ -26,7 +24,7 @@ def _validate_seal(data: bytes):
     from pyhanko.sign.validation import validate_pdf_signature  # noqa: PLC0415
     from pyhanko_certvalidator import ValidationContext  # noqa: PLC0415
 
-    cert_path, _ = pdf_signing.sealing_cert_paths()
+    cert_path, _ = signing.sealing_cert_paths()
     vc = ValidationContext(
         trust_roots=[load_cert_from_pemder(str(cert_path))], allow_fetching=False
     )
@@ -144,18 +142,18 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_wrong_state_rejected(self):
         opened = self._open(make_acroform_pdf())
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             self._sign(opened.doc_id)
 
     def test_double_sign_rejected(self):
         doc_id = self._open_awaiting()
         self._sign(doc_id)
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             self._sign(doc_id)
 
     def test_empty_name_rejected(self):
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             self._sign(doc_id, typed_name="   ")
         # Failed attempt must not consume the awaiting state.
         assert (
@@ -165,7 +163,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_missing_consent_rejected(self):
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             self._sign(doc_id, consent=False)
 
     def test_stale_rejection_never_audits_after_signed(self):
@@ -174,8 +172,8 @@ class TestPerformSigning(PdfSigningTestBase):
         doc_id = self._open_awaiting()
         stale = repo.load_document(doc_id, "u1")
         self._sign(doc_id)
-        with pytest.raises(pdf_signing.PdfSigningInputError):
-            pdf_signing.validate_ceremony(stale, "   ", True)
+        with pytest.raises(signing.PdfSigningInputError):
+            signing.validate_ceremony(stale, "   ", True)
         events = [e["event"] for e in repo.load_document(doc_id, "u1").audit or []]
         assert "sign_rejected" not in events
         assert events[-1] == "signed"
@@ -183,8 +181,8 @@ class TestPerformSigning(PdfSigningTestBase):
     def test_rejected_submission_is_audited_while_awaiting(self):
         doc_id = self._open_awaiting()
         doc = repo.load_document(doc_id, "u1")
-        with pytest.raises(pdf_signing.PdfSigningInputError):
-            pdf_signing.validate_ceremony(doc, "", True)
+        with pytest.raises(signing.PdfSigningInputError):
+            signing.validate_ceremony(doc, "", True)
         events = [e["event"] for e in repo.load_document(doc_id, "u1").audit or []]
         assert events[-1] == "sign_rejected"
 
@@ -192,7 +190,7 @@ class TestPerformSigning(PdfSigningTestBase):
         # The stamp face is standard-14 Helvetica (Latin-1): a CJK name would
         # silently render as '?' on a legal document, so it must be refused.
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError) as exc:
+        with pytest.raises(signing.PdfSigningInputError) as exc:
             self._sign(doc_id, typed_name="宮村英人")
         assert "cannot render" in str(exc.value)
         assert (
@@ -225,7 +223,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_cancel_back_to_open(self):
         doc_id = self._open_awaiting()
-        doc = pdf_ceremony.cancel_ceremony(
+        doc = ceremony.cancel_ceremony(
             doc_id=doc_id,
             user_id="u1",
             reason="user_cancelled_in_app",
@@ -237,7 +235,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_declined_confirmation_stays_awaiting(self):
         doc_id = self._open_awaiting()
-        doc = pdf_ceremony.record_declined_confirmation(
+        doc = ceremony.record_declined_confirmation(
             doc_id=doc_id,
             user_id="u1",
             reason="host_confirmation_declined",
@@ -247,8 +245,8 @@ class TestPerformSigning(PdfSigningTestBase):
         assert (doc.audit or [])[-1]["reason"] == "host_confirmation_declined"
 
     def test_dev_cert_is_cached(self):
-        first = pdf_signing.sealing_cert_paths()
+        first = signing.sealing_cert_paths()
         stat_before = first[0].stat().st_mtime_ns
-        second = pdf_signing.sealing_cert_paths()
+        second = signing.sealing_cert_paths()
         assert first == second
         assert second[0].stat().st_mtime_ns == stat_before

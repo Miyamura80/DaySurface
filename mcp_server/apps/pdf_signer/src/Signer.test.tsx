@@ -24,6 +24,7 @@ const DOC = {
   status: "awaiting_signature",
   page_count: 1,
   current_signer: 0,
+  ceremony_id: "c-1",
   signers: [
     {
       index: 0,
@@ -128,6 +129,7 @@ describe("Signer ceremony", () => {
     const signCall = app.calls.find((c) => c.name === "pdf_signer.sign");
     expect(signCall?.arguments).toEqual({
       doc_id: DOC.doc_id,
+      ceremony_id: "c-1",
       typed_name: "Eito Miyamura",
       consent: true,
       signer_index: 0,
@@ -290,10 +292,12 @@ describe("Director then witness ceremony", () => {
 
     const signCalls = app.calls.filter((c) => c.name === "pdf_signer.sign");
     expect(signCalls[0].arguments).toEqual({
-      doc_id: DOC.doc_id, typed_name: "Eito Miyamura", consent: true, signer_index: 0,
+      doc_id: DOC.doc_id, ceremony_id: "c-1", typed_name: "Eito Miyamura",
+      consent: true, signer_index: 0,
     });
     expect(signCalls[1].arguments).toEqual({
-      doc_id: DOC.doc_id, typed_name: "Jane Witness", consent: true, signer_index: 1,
+      doc_id: DOC.doc_id, ceremony_id: "c-1", typed_name: "Jane Witness",
+      consent: true, signer_index: 1,
       witness: { address: "1 Example Street, London", present: true },
     });
   });
@@ -337,5 +341,6 @@ describe("Director then witness ceremony", () => {
     expect(cancels).toHaveLength(1);
     // The server refuses the cancel if more signatures exist than were shown.
     expect(cancels[0].arguments.signed_count).toBe(1);
+    expect(cancels[0].arguments.ceremony_id).toBe("c-1");
   });
 });
