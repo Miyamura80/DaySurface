@@ -154,11 +154,12 @@ def _info_audit(plan: CeremonyPlan, upto: int) -> dict:
 
 
 def _seal_field(plan: CeremonyPlan) -> str:
-    """First field-based signer's field (one signer: their field), else fresh."""
-    for entry in plan.entries:
-        if entry.placement.field_name:
-            return entry.placement.field_name
-    return SEAL_FIELD_NAME
+    """The first signer's signature field, else a dedicated platform field.
+
+    Never a later signer's field: a director placed by coordinates must not
+    have the document's only seal land in the witness's field.
+    """
+    return plan.entries[0].placement.field_name or SEAL_FIELD_NAME
 
 
 def sign_step(

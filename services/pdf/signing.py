@@ -32,6 +32,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -300,11 +301,29 @@ def rects_overlap(a: list[float], b: list[float]) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+# Upper bound on a Helvetica glyph's average advance, in em. Real text runs
+# narrower (lowercase averages about 0.5), so a line sized to this bound fits.
+_HELVETICA_EM_BOUND = 0.6
+
+
+def _fitted_size(text: str, size: float) -> float:
+    """Shrink ``size`` so ``text`` stays within the stamp's validated width.
+
+    Plan validation treats the stamp rectangle as a hard limit when checking
+    signers for overlap, so a long name or role must not spill past it.
+    """
+    widest = len(text) * _HELVETICA_EM_BOUND * size
+    if widest <= _STAMP_WIDTH:
+        return size
+    # Round DOWN to the 2 decimals the content stream writes, never up.
+    return math.floor(_STAMP_WIDTH / (len(text) * _HELVETICA_EM_BOUND) * 100) / 100
+
+
 def _stamp_content(x: float, y: float, typed_name: str, meta_lines: list[str]) -> bytes:
     chunks = [
         b"BT /MyMCPSigF1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n"
         % (
-            _NAME_FONT_SIZE,
+            _fitted_size(typed_name, _NAME_FONT_SIZE),
             x,
             y + _NAME_BASELINE_OFFSET,
             escape_pdf_text(typed_name),
@@ -313,7 +332,7 @@ def _stamp_content(x: float, y: float, typed_name: str, meta_lines: list[str]) -
     chunks.extend(
         b"BT /MyMCPSigF2 %.2f Tf %.2f %.2f Td (%s) Tj ET\n"
         % (
-            _META_FONT_SIZE,
+            _fitted_size(line, _META_FONT_SIZE),
             x,
             y + _META_BASELINE_OFFSET - i * _META_LINE_SPACING,
             escape_pdf_text(line),

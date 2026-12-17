@@ -9,6 +9,7 @@
 
 import base64
 import datetime as dt
+import gzip
 import json
 import socket
 import time
@@ -134,6 +135,24 @@ class TestUrlSource(TestTemplate):
             pytest.raises(sources.PdfSourceError, match="non-public"),
         ):
             resolve_source("u1", UrlSource(url="https://internal.example/"))
+
+    def test_compressed_response_refused_before_inflating(self):
+        seen = {}
+
+        def handler(request):
+            seen["accept"] = request.headers.get("accept-encoding")
+            body = gzip.compress(b"\0" * 1_000_000)  # tiny on the wire
+            return httpx.Response(
+                200, content=body, headers={"content-encoding": "gzip"}
+            )
+
+        with (
+            _addrinfo("93.184.216.34"),
+            _client(handler),
+            pytest.raises(sources.PdfSourceError, match="compressed"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a.pdf"))
+        assert seen["accept"] == "identity"
 
     def test_redirect_to_private_address_refused(self):
         def handler(request):

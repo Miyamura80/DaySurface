@@ -44,6 +44,7 @@ from services.pdf.ports import ExportContext, deliver_to_destination, resolve_so
 from services.pdf.render import render_pages
 from services.pdf.repo import (
     CeremonyUpdate,
+    PdfDocumentChangedError,
     PdfInvalidTransitionError,
     create_document,
     load_document,
@@ -190,12 +191,24 @@ def pdf_edit(input: PdfEditInput) -> PdfEditResult:
     # whole call with the document unchanged, or a retry would re-apply the
     # overlay ops on top of the committed first attempt.
     page_images = render_pages(new_bytes, input.render_pages, inspection.page_count)
-    update_document(
-        input.doc_id,
-        input.user_id,
-        data=new_bytes,
-        page_count=inspection.page_count,
-    )
+    try:
+        # Only onto the exact bytes this edit was computed from, and only
+        # while still open: an edit finishing after a signature request (or a
+        # signer's stamp) must not overwrite what the ceremony locked.
+        update_document(
+            input.doc_id,
+            input.user_id,
+            data=new_bytes,
+            page_count=inspection.page_count,
+            expect_status=PdfDocStatus.OPEN,
+            expect_bytes=doc.current_bytes,
+        )
+    except PdfDocumentChangedError as exc:
+        if exc.current != PdfDocStatus.OPEN:
+            raise PdfDocumentLockedError(
+                doc_id=input.doc_id, status=exc.current
+            ) from exc
+        raise
     return PdfEditResult(
         doc_id=input.doc_id,
         status=PdfDocStatus.OPEN,
@@ -287,7 +300,15 @@ def pdf_request_signature(
                 presign_bytes=doc.current_bytes,
                 ceremony_id=uuid.uuid4().hex,
             ),
+            # The plan was validated (and the rollback copy taken) from these
+            # bytes: an edit that committed meanwhile fails the lock instead
+            # of being erased by a later cancel.
+            expect_bytes=doc.current_bytes,
         )
+    except PdfDocumentChangedError as exc:
+        if exc.current == PdfDocStatus.AWAITING_SIGNATURE:
+            return _still_awaiting(input.doc_id, input.user_id)
+        raise
     except PdfInvalidTransitionError:
         # Concurrent request won the open -> awaiting race (the repo's row
         # lock makes the transition atomic). Its plan stands; behave

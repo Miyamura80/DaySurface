@@ -118,6 +118,22 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         events = [e["event"] for e in doc.audit or []]
         assert events[-2:] == ["signer_signed", "signed"]
 
+    def test_seal_never_lands_in_a_later_signers_field(self):
+        # Director placed by coordinates, witness by field: the one seal goes
+        # in a dedicated field, not the witness's.
+        opened = self._open(make_share_certificate_pdf(), filename="cert.pdf")
+        signers = director_and_witness()
+        signers[0] = SignerSpec(
+            role="director", placement=SignaturePlacement(page=1, x=72, y=120)
+        )
+        self._request_plan(opened.doc_id, signers)
+        self._step(opened.doc_id, DIRECTOR)
+        doc, _ = self._step(
+            opened.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+        )
+        sigs, _ = _seal_status(doc.current_bytes)
+        assert sigs[0].field_name not in {"witness_signature", "director_signature"}
+
     def test_witness_address_stamped_without_address_field(self):
         opened = self._open(make_share_certificate_pdf())
         self._request_plan(

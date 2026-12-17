@@ -250,3 +250,24 @@ class TestPerformSigning(PdfSigningTestBase):
         second = signing.sealing_cert_paths()
         assert first == second
         assert second[0].stat().st_mtime_ns == stat_before
+
+
+def test_long_stamp_lines_shrink_to_the_validated_width():
+    import re  # noqa: PLC0415 - test-local
+
+    long_meta = (
+        "Signed by Alexandra Montgomery (Managing Director) on "
+        "2026-12-17T18:17:29+00:00"
+    )
+    content = signing._stamp_content(72.0, 100.0, "Alexandra Montgomery", [long_meta])
+    runs = re.findall(
+        rb"/MyMCPSigF\d ([\d.]+) Tf [\d.]+ [\d.]+ Td \((.*?)\) Tj", content
+    )
+    assert len(runs) == 2
+    for size, escaped in runs:
+        text = escaped.replace(rb"\(", b"(").replace(rb"\)", b")")
+        width = len(text) * signing._HELVETICA_EM_BOUND * float(size)
+        assert width <= signing._STAMP_WIDTH + 0.01
+    # Short lines keep the normal size.
+    short = signing._stamp_content(72.0, 100.0, "Ann", ["Signed by Ann"])
+    assert b"%.2f Tf" % signing._META_FONT_SIZE in short

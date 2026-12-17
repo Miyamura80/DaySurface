@@ -100,17 +100,28 @@ def _pinned_request(client: httpx.Client, url: str, deadline: float) -> httpx.Re
         raise PdfSourceError(
             "The URL's host is not answering; try again later."
         ) from exc
+    # Ask for the bytes as-is: _read_capped refuses compressed bodies, which
+    # would otherwise be inflated before the size cap could see them.
+    headers = {**target.headers, "Accept-Encoding": "identity"}
     request = client.build_request(
-        "GET", target.url, headers=target.headers, extensions=target.extensions
+        "GET", target.url, headers=headers, extensions=target.extensions
     )
     return client.send(request, stream=True)
 
 
 def _read_capped(response: httpx.Response) -> bytes:
     max_bytes = global_config.pdf_forms.max_document_bytes
+    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+    if encoding not in ("", "identity"):
+        # iter_bytes() would decompress each chunk before we could count it,
+        # so a small compressed body could expand far past the cap in memory.
+        raise PdfSourceError(
+            f"The URL sent a compressed ({encoding}) response; only "
+            "uncompressed files can be opened."
+        )
     chunks: list[bytes] = []
     size = 0
-    for chunk in response.iter_bytes():
+    for chunk in response.iter_bytes():  # identity only: no inflation here
         size += len(chunk)
         if size > max_bytes:
             raise PdfSourceError(

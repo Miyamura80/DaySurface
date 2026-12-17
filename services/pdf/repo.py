@@ -24,7 +24,16 @@ from common import global_config
 from db.engine import use_db_session
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import PdfDocStatus
-from services import ModelFacingError
+from services.pdf.repo_errors import (  # noqa: F401 - re-exported
+    PdfCeremonyEndedError,
+    PdfCeremonyReplacedError,
+    PdfCeremonyStepConflictError,
+    PdfDocumentChangedError,
+    PdfDocumentError,
+    PdfDocumentNotFoundError,
+    PdfDocumentTooLargeError,
+    PdfInvalidTransitionError,
+)
 
 # Short aliases: the status type itself lives in models/pdf_forms.py so every
 # layer (models, services, app tools) shares one definition.
@@ -50,80 +59,6 @@ class _Unset(enum.Enum):
 
 
 _UNSET = _Unset.UNSET
-
-
-class PdfDocumentError(ModelFacingError):
-    """Base class for PDF document-session errors."""
-
-
-class PdfDocumentNotFoundError(PdfDocumentError):
-    """Raised when a doc_id does not exist (or belongs to another user)."""
-
-    def __init__(self, doc_id: str) -> None:
-        self.doc_id = doc_id
-        super().__init__(
-            f"PDF document session {doc_id!r} not found. It may have expired - "
-            "open the source PDF again with pdf_open."
-        )
-
-
-class PdfDocumentTooLargeError(PdfDocumentError):
-    """Raised when a PDF exceeds the configured session size ceiling."""
-
-    def __init__(self, *, size: int, max_bytes: int) -> None:
-        self.size = size
-        self.max_bytes = max_bytes
-        super().__init__(
-            f"PDF is {size} bytes, over the {max_bytes}-byte limit "
-            "(pdf_forms.max_document_bytes)."
-        )
-
-
-class PdfInvalidTransitionError(PdfDocumentError):
-    """Raised on a status change the state machine does not allow."""
-
-    def __init__(self, *, doc_id: str, current: str, requested: str) -> None:
-        self.doc_id = doc_id
-        self.current = current
-        self.requested = requested
-        super().__init__(
-            f"Document {doc_id!r} cannot move from status {current!r} to {requested!r}."
-        )
-
-
-class PdfCeremonyStepConflictError(PdfDocumentError):
-    """A ceremony step was submitted for a step that is no longer current."""
-
-    def __init__(self, *, doc_id: str, expected: int, actual: int) -> None:
-        self.expected = expected
-        self.actual = actual
-        super().__init__(
-            f"Document {doc_id!r}: signing step {expected + 1} is no longer the "
-            f"current step ({actual} signer(s) have completed). Reload the "
-            "document in the signing UI and continue from the current signer."
-        )
-
-
-class PdfCeremonyReplacedError(PdfDocumentError):
-    """A step or cancel targeted a ceremony that was cancelled or restarted."""
-
-    def __init__(self, doc_id: str) -> None:
-        super().__init__(
-            f"Document {doc_id!r}: the signing ceremony this request belonged "
-            "to was cancelled or restarted in the meantime, so nothing was "
-            "changed. Reload the document in the signing UI."
-        )
-
-
-class PdfCeremonyEndedError(PdfDocumentError):
-    """A ceremony write found the document no longer awaiting signatures."""
-
-    def __init__(self, *, doc_id: str, current: str) -> None:
-        self.current = current
-        super().__init__(
-            f"Document {doc_id!r} is {current!r}, not awaiting signatures: its "
-            "signing ceremony already ended (signed, cancelled or expired)."
-        )
 
 
 @dataclass(frozen=True)
@@ -251,6 +186,17 @@ def _ceremony_values(ceremony: CeremonyUpdate) -> dict[str, Any]:
     return values
 
 
+def _revision_conflict(
+    row: PdfDocument, expect_status: PdfDocStatus | None, expect_bytes: bytes | None
+) -> PdfDocumentError | None:
+    """Whether ``row`` is no longer the state the caller read (status/bytes)."""
+    if (expect_status is not None and row.status != expect_status) or (
+        expect_bytes is not None and row.current_bytes != expect_bytes
+    ):
+        return PdfDocumentChangedError(doc_id=row.doc_id, current=row.status)
+    return None
+
+
 def _ceremony_conflict(
     row: PdfDocument, ceremony: CeremonyUpdate | None
 ) -> PdfDocumentError | None:
@@ -346,6 +292,8 @@ def update_document(
     audit_event: dict[str, Any] | None = None,
     audit_only_if_status: PdfDocStatus | None = None,
     ceremony: CeremonyUpdate | None = None,
+    expect_status: PdfDocStatus | None = None,
+    expect_bytes: bytes | None = None,
 ) -> PdfDocument:
     """Apply bytes / status / placement / audit changes in one transaction.
 
@@ -357,6 +305,11 @@ def update_document(
     the row's status differs (e.g. a rejected ceremony submission racing a
     successful seal), nothing is written and the current row is returned -
     keeping the audit chronology of terminal documents clean.
+
+    ``expect_status`` / ``expect_bytes`` make the write compare-and-set on
+    the state the caller read: an edit or a ceremony start computed from
+    bytes that have since changed (or a document no longer in the expected
+    status) raises :class:`PdfDocumentChangedError` and writes nothing.
 
     ``ceremony`` carries the multi-signer columns. Its
     ``expect_signers_completed`` makes the write compare-and-set on the step
@@ -383,7 +336,9 @@ def update_document(
             raise PdfDocumentNotFoundError(doc_id)
         if audit_only_if_status is not None and doc.status != audit_only_if_status:
             return doc  # condition not met - deliberately write nothing
-        if conflict := _ceremony_conflict(doc, ceremony):
+        if conflict := _revision_conflict(
+            doc, expect_status, expect_bytes
+        ) or _ceremony_conflict(doc, ceremony):
             raise conflict
         observed_status = doc.status
         values = _build_update_values(
@@ -402,6 +357,10 @@ def update_document(
             # CAS: only the writer that still sees the observed status wins.
             query = query.filter(PdfDocument.status == observed_status)
         query = _ceremony_filters(query, ceremony)
+        if expect_status is not None:
+            query = query.filter(PdfDocument.status == expect_status)
+        if expect_bytes is not None:
+            query = query.filter(PdfDocument.current_bytes == expect_bytes)
         updated = query.update(values, synchronize_session=False)
         if updated == 0:
             session.rollback()
@@ -416,10 +375,14 @@ def update_document(
                 raise PdfDocumentNotFoundError(doc_id)
             if audit_only_if_status is not None and "status" not in values:
                 return fresh
-            raise _ceremony_conflict(fresh, ceremony) or PdfInvalidTransitionError(
-                doc_id=fresh.doc_id,
-                current=fresh.status,
-                requested=new_status.value if new_status is not None else "?",
+            raise (
+                _revision_conflict(fresh, expect_status, expect_bytes)
+                or _ceremony_conflict(fresh, ceremony)
+                or PdfInvalidTransitionError(
+                    doc_id=fresh.doc_id,
+                    current=fresh.status,
+                    requested=new_status.value if new_status is not None else "?",
+                )
             )
         session.commit()
         session.refresh(doc)

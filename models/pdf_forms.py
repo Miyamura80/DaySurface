@@ -15,9 +15,9 @@ units are points (1/72 inch). All tools share this convention.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag
 
 
 class PdfDocStatus(StrEnum):
@@ -85,8 +85,27 @@ class UrlSource(BaseModel):
     )
 
 
+def _type_or(default: str):
+    """Discriminate on ``type``, falling back to the Gmail variant.
+
+    Before ``upload``/``url``/``download`` existed, ``type`` was optional and
+    defaulted to Gmail, so a tagless ``{message_id, attachment_id}`` source or
+    ``{draft_id}`` destination must still select Gmail.
+    """
+
+    def pick(value: Any) -> str:
+        if isinstance(value, dict):
+            return value.get("type", default)
+        return getattr(value, "type", default)
+
+    return Discriminator(pick)
+
+
 PdfSource = Annotated[
-    GmailAttachmentSource | UploadSource | UrlSource, Field(discriminator="type")
+    Annotated[GmailAttachmentSource, Tag("gmail_attachment")]
+    | Annotated[UploadSource, Tag("upload")]
+    | Annotated[UrlSource, Tag("url")],
+    _type_or("gmail_attachment"),
 ]
 
 
@@ -128,7 +147,9 @@ class DownloadDestination(BaseModel):
 
 
 PdfDestination = Annotated[
-    GmailDraftDestination | DownloadDestination, Field(discriminator="type")
+    Annotated[GmailDraftDestination, Tag("gmail_draft")]
+    | Annotated[DownloadDestination, Tag("download")],
+    _type_or("gmail_draft"),
 ]
 
 

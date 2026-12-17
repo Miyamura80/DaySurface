@@ -325,24 +325,19 @@ def _signed_result(doc_id: str, plan: CeremonyPlan) -> PdfRequestSignatureResult
 async def pdf_request_signature_enhanced(
     tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult],
 ) -> PdfRequestSignatureResult:
+    if not (tool.can_show_app or tool.can_elicit):
+        # Nobody can sign here: start nothing, so the document stays editable,
+        # and touch nothing, so a ceremony already under way (e.g. resumed
+        # from another session) keeps the signatures it has.
+        return PdfRequestSignatureResult(
+            doc_id=tool.input.doc_id,
+            status="signing_unavailable",
+            guidance=wording.NO_CHANNEL,
+        )
     result = await asyncio.to_thread(tool.call)
     if result.status != "awaiting_user_signature":
         return result
     if tool.can_show_app:
         tool.send_app(SIGNER_APP_URI)
         return result
-    if tool.can_elicit:
-        return await (await _Ceremony.start(tool)).run()
-    # Neither apps nor elicitation: don't leave the document locked.
-    await asyncio.to_thread(
-        cancel_ceremony,
-        doc_id=tool.input.doc_id,
-        user_id=tool.input.user_id,
-        reason="no_signing_channel_available",
-        channel="none",
-    )
-    return PdfRequestSignatureResult(
-        doc_id=tool.input.doc_id,
-        status="signing_unavailable",
-        guidance=wording.NO_CHANNEL,
-    )
+    return await (await _Ceremony.start(tool)).run()
