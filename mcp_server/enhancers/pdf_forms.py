@@ -184,6 +184,12 @@ class _Ceremony:
             doc = await asyncio.to_thread(load_document_meta, self.doc_id, self.user_id)
         except ModelFacingError as exc:  # expired or deleted meanwhile
             return self.result("signing_unavailable", str(exc))
+        except Exception:  # noqa: BLE001
+            # Defensive boundary: the rollback and this read both failed (DB
+            # down, ...). Escaping would trip the crash fallback, which replays
+            # a stale "awaiting" result; say plainly that the state is unknown.
+            log.exception("pdf signing state read failed for {}", self.doc_id)
+            return self.result("signing_unavailable", wording.STATE_UNKNOWN)
         if doc.status == PdfDocStatus.SIGNED:
             return _signed_result(self.doc_id, plan_of(doc))
         if doc.status != PdfDocStatus.AWAITING_SIGNATURE:

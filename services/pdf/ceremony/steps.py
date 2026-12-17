@@ -47,6 +47,7 @@ from services.pdf.ceremony.plan import (
     plan_of,
 )
 from services.pdf.edit_engine import apply_ops
+from services.pdf.inspection import inspect_pdf
 from services.pdf.overlay import unencodable_pdf_text
 from services.pdf.repo import (
     CeremonyUpdate,
@@ -153,13 +154,24 @@ def _info_audit(plan: CeremonyPlan, upto: int) -> dict:
     return {"ceremony": "multi_party", "signer_count": plan.count, "signers": audits}
 
 
-def _seal_field(plan: CeremonyPlan) -> str:
-    """The first signer's signature field, else a dedicated platform field.
+def _seal_field(plan: CeremonyPlan, data: bytes) -> str:
+    """The first signer's signature field, else a fresh platform field.
 
     Never a later signer's field: a director placed by coordinates must not
-    have the document's only seal land in the witness's field.
+    have the document's only seal land in the witness's field. The platform
+    field is ``MyMCP-Seal``, or ``MyMCP-Seal-2``, ... when a document sealed
+    here before already has one: pyHanko will not sign into a field that
+    holds a value, and failing there would leave the ceremony locked.
     """
-    return plan.entries[0].placement.field_name or SEAL_FIELD_NAME
+    chosen = plan.entries[0].placement.field_name
+    if chosen:
+        return chosen
+    taken = {f.name for f in inspect_pdf(data, include_text_layout=False).fields}
+    name, n = SEAL_FIELD_NAME, 1
+    while name in taken:
+        n += 1
+        name = f"{SEAL_FIELD_NAME}-{n}"
+    return name
 
 
 def sign_step(
@@ -235,7 +247,7 @@ def sign_step(
     )
     last = plan.is_last(index)
     if last:
-        data = apply_pades_seal(data, _seal_field(plan))
+        data = apply_pades_seal(data, _seal_field(plan, data))
     updated = update_document(
         doc_id,
         user_id,

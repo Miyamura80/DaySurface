@@ -11,6 +11,7 @@ vi.mock("pdfjs-dist", () => ({
     promise: Promise.resolve({
       numPages: 0, // page rasterization is exercised in the real browser only
       getPage: vi.fn(),
+      destroy: vi.fn(async () => {}),
     }),
   }),
 }));
@@ -282,10 +283,16 @@ describe("Director then witness ceremony", () => {
     fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
     const signBtn = screen.getByRole("button", { name: "Sign document" });
     expect(signBtn).toBeDisabled(); // presence + address still missing
+    // Each requirement on its own is not enough.
+    const presence = screen.getByText(/physically present when Eito Miyamura signed/);
+    fireEvent.click(presence);
+    expect(signBtn).toBeDisabled(); // present, no address
+    fireEvent.click(presence);
     fireEvent.change(screen.getByLabelText("Witness address"), {
       target: { value: "1 Example Street, London" },
     });
-    fireEvent.click(screen.getByText(/physically present when Eito Miyamura signed/));
+    expect(signBtn).toBeDisabled(); // address, not present
+    fireEvent.click(presence);
     expect(signBtn).toBeEnabled();
     fireEvent.click(signBtn);
     await waitFor(() => expect(screen.getByTestId("signed-badge")).toBeInTheDocument());
@@ -343,6 +350,33 @@ describe("Director then witness ceremony", () => {
     );
     expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
     expect(screen.getByLabelText(/constitutes my electronic signature/)).not.toBeChecked();
+  });
+
+  it("a sign refused because another view moved on reloads the current step", async () => {
+    const docs = [CERT_STEP0, CERT_STEP1];
+    const app = makeApp();
+    app.callServerTool = vi.fn(async (args) => {
+      app.calls.push(args);
+      if (args.name === "pdf_signer.get_document") return { structuredContent: docs.shift() };
+      throw new Error("Signer 1 is not the current signer");
+    });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2")
+    );
+    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+      target: { value: "Eito Miyamura" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
+    );
+    expect(screen.getByText(/Signing failed/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
   });
 
   it("cancel after a signature asks in-app, then discards", async () => {

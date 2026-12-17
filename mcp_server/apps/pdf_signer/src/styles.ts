@@ -2,6 +2,11 @@
 // to keep components under the repo's 500-line file cap).
 import type React from "react";
 
+const NARROW =
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(max-width: 600px)").matches;
+
 export const styles: Record<string, React.CSSProperties> = {
   shell: {
     display: "flex",
@@ -56,7 +61,9 @@ export const styles: Record<string, React.CSSProperties> = {
   },
   pagesScroller: {
     // A fixed cap so the host grows the frame to fit the form under it.
-    maxHeight: 440,
+    // Narrow hosts (phones) drop it: a nested scroller inside an iframe is
+    // unreliable under touch, so there the pages flow and the frame scrolls.
+    maxHeight: NARROW ? undefined : 440,
     overflow: "auto",
     display: "flex",
     flexDirection: "column",

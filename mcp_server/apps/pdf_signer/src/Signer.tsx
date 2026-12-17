@@ -224,7 +224,17 @@ export function Signer({
         setError(result.message ?? "Signing was not confirmed.");
       }
     } catch (err) {
-      setPhase("review");
+      // The server may have refused because the ceremony moved on (another
+      // signer, a cancel, a new request): reload so this view shows the
+      // step, status and fields that are current, not the stale ones. The
+      // reload clears errors, so the reason is set after it.
+      loadedDocId.current = null;
+      try {
+        await loadDocument(doc.doc_id);
+      } catch {
+        // Reported below with the signing error.
+      }
+      setPhase((p) => (p === "loading" || p === "signing" ? "review" : p));
       setError(`Signing failed: ${err}`);
     }
   };

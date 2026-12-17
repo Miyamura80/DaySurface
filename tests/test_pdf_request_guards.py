@@ -9,6 +9,7 @@ errors.
 
 import asyncio
 import base64
+import gzip
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -180,6 +181,31 @@ class TestSourcesKeepSecretsOut(CeremonyTestBase):
             pytest.raises(sources.PdfSourceError, match="over the 44-byte"),
         ):
             resolve_source("u1", UploadSource(filename="a.pdf", data_base64=data))
+
+    def test_compressed_response_refused_before_inflating(self):
+        seen = {"accept": None, "read": False}
+
+        class _Untouched(httpx.SyncByteStream):
+            # Records any read: the refusal must come before the body is
+            # consumed, or a small compressed body could inflate first.
+            def __iter__(self):
+                seen["read"] = True
+                yield gzip.compress(b"\0" * 1_000_000)  # tiny on the wire
+
+        def handler(request):
+            seen["accept"] = request.headers.get("accept-encoding")
+            return httpx.Response(
+                200, stream=_Untouched(), headers={"content-encoding": "gzip"}
+            )
+
+        with (
+            _addrinfo("93.184.216.34"),
+            _client(handler),
+            pytest.raises(sources.PdfSourceError, match="compressed"),
+        ):
+            resolve_source("u1", UrlSource(url="https://docs.example.com/a.pdf"))
+        assert seen["accept"] == "identity"
+        assert seen["read"] is False
 
     def test_malformed_url_is_a_source_error(self):
         with pytest.raises(sources.PdfSourceError, match="malformed"):

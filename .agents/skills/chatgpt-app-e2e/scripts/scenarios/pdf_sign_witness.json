@@ -84,7 +84,8 @@
       "Signed by Ada Director and Wanda Witness"
     ],
     "expect_selectors": [
-      "img[alt='Page 1']"
+      "img[alt='Page 1']",
+      "img[alt='Page 2']"
     ]
   }
 }

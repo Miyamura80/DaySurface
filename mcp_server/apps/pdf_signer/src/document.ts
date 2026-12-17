@@ -117,43 +117,46 @@ export async function renderAllPages(dataBase64: string): Promise<RenderedPage[]
     .promise;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const pages: RenderedPage[] = [];
-  for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
-    const page = await doc.getPage(pageNo);
-    const unscaled = page.getViewport({ scale: 1 });
-    const scale = PAGE_TARGET_WIDTH / unscaled.width;
-    const viewport = page.getViewport({ scale: scale * dpr });
-    const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      // Never silently skip a page: the user must review the FULL document
-      // before signing, so a page that cannot render fails the whole load.
-      throw new Error(`could not create a rendering context for page ${pageNo}`);
+  try {
+    for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
+      const page = await doc.getPage(pageNo);
+      const unscaled = page.getViewport({ scale: 1 });
+      const scale = PAGE_TARGET_WIDTH / unscaled.width;
+      const viewport = page.getViewport({ scale: scale * dpr });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        // Never silently skip a page: the user must review the FULL document
+        // before signing, so a page that cannot render fails the whole load.
+        throw new Error(`could not create a rendering context for page ${pageNo}`);
+      }
+      await page.render({
+        canvas: null,
+        canvasContext: ctx,
+        viewport,
+        // Draw form-field values (filled by pdf_edit) even when the PDF only
+        // carries /NeedAppearances instead of baked appearance streams.
+        annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS,
+      }).promise;
+      pages.push({
+        pageNo,
+        url: canvas.toDataURL("image/png"),
+        cssWidth: unscaled.width * scale,
+        cssHeight: unscaled.height * scale,
+        transform: page.getViewport({ scale }).transform,
+      });
     }
-    await page.render({
-      canvas: null,
-      canvasContext: ctx,
-      viewport,
-      // Draw form-field values (filled by pdf_edit) even when the PDF only
-      // carries /NeedAppearances instead of baked appearance streams.
-      annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS,
-    }).promise;
-    pages.push({
-      pageNo,
-      url: canvas.toDataURL("image/png"),
-      cssWidth: unscaled.width * scale,
-      cssHeight: unscaled.height * scale,
-      transform: page.getViewport({ scale }).transform,
-    });
+  } finally {
+    // Each handoff reloads the document: free this copy and its worker.
+    await doc.destroy();
   }
   return pages;
 }
 
 type Highlight = { key: string; rect: number[]; label: string; active: boolean };
 
-/** Stamp footprints to outline on a page: the current signer's "Sign here"
- *  plus dimmed boxes for signers still to come. */
 // Who the signed badge names: every signer in order, with the last one taken
 // from the final sign result (the loaded document predates that signature).
 export function signedNames(steps: SignerStep[], lastSignedBy?: string | null): string[] {
@@ -171,6 +174,8 @@ export function listNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/** Stamp footprints to outline on a page: the current signer's "Sign here"
+ *  plus dimmed boxes for signers still to come. */
 export function highlightsFor(doc: SignerDocument | null, pageNo: number): Highlight[] {
   if (!doc) return [];
   const steps = doc.signers ?? [];

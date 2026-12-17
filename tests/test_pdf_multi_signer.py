@@ -69,6 +69,7 @@ def _seal_status(data: bytes):
 class TestDirectorAndWitnessCeremony(CeremonyTestBase):
     def test_full_ceremony_two_stamps_two_audits_one_seal(self):
         doc_id = self._open_certificate()
+        unsigned = repo.load_document(doc_id, "u1").current_bytes
         doc, director = self._step(doc_id, DIRECTOR, signer_index=0)
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert doc.signers_completed == 1
@@ -109,6 +110,7 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         import hashlib  # noqa: PLC0415
 
         assert witness.document_sha256 == hashlib.sha256(director_bytes).hexdigest()
+        assert director.document_sha256 == hashlib.sha256(unsigned).hexdigest()
         # Exactly one seal, in the director's field, valid and intact.
         sigs, status = _seal_status(data)
         assert len(sigs) == 1
@@ -133,6 +135,39 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         )
         sigs, _ = _seal_status(doc.current_bytes)
         assert sigs[0].field_name not in {"witness_signature", "director_signature"}
+
+    def test_a_document_sealed_here_before_can_be_sealed_again(self):
+        # A coordinate-first ceremony on a PDF that already carries the
+        # platform seal must not try to sign into the occupied MyMCP-Seal.
+        first = self._open(make_share_certificate_pdf(), filename="cert.pdf")
+        signers = director_and_witness()
+        signers[0] = SignerSpec(
+            role="director", placement=SignaturePlacement(page=1, x=72, y=120)
+        )
+        self._request_plan(first.doc_id, signers)
+        self._step(first.doc_id, DIRECTOR)
+        sealed, _ = self._step(
+            first.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+        )
+        again = self._open(sealed.current_bytes, filename="cert-signed.pdf")
+        self._request_plan(
+            again.doc_id,
+            [
+                SignerSpec(
+                    role="director", placement=SignaturePlacement(page=1, x=300, y=120)
+                ),
+                SignerSpec(
+                    role="witness", placement=SignaturePlacement(page=1, x=300, y=40)
+                ),
+            ],
+        )
+        self._step(again.doc_id, DIRECTOR)
+        doc, _ = self._step(
+            again.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+        )
+        assert doc.status == repo.PDF_STATUS_SIGNED
+        sigs, status = _seal_status(doc.current_bytes)
+        assert [s.field_name for s in sigs] == ["MyMCP-Seal", "MyMCP-Seal-2"]
 
     def test_witness_address_stamped_without_address_field(self):
         opened = self._open(make_share_certificate_pdf())

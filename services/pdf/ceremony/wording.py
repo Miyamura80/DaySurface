@@ -188,6 +188,13 @@ def replaced(plan: CeremonyPlan, completed: int) -> str:
     )
 
 
+STATE_UNKNOWN = (
+    "Signing stopped because of a server error, and the document's state "
+    "could not be read back. Check it with pdf_list_sessions before trying "
+    "again."
+)
+
+
 REOPENED_ELSEWHERE = (
     "This signing attempt ended early; the ceremony had already been "
     "cancelled elsewhere, so the document is editable again."

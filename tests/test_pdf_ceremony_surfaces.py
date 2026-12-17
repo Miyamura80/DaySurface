@@ -2,6 +2,7 @@
 the elicitation fallback (each signer in turn, retries, and rollback)."""
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -135,9 +136,11 @@ class TestCeremonySurfaces(CeremonyTestBase):
         assert doc.status == repo.PDF_STATUS_OPEN
         assert doc.current_bytes == before
 
-    def test_lost_step_race_mid_elicitation_reverts_whole_ceremony(self):
+    def test_step_signed_elsewhere_mid_prompt_reports_signed(self):
+        # The witness signs through the app while the chat prompt for the
+        # same step is open: the prompt's step loses, and the run reports the
+        # document as it really is (signed), discarding nothing.
         opened = self._open(make_share_certificate_pdf())
-        before = repo.load_document(opened.doc_id, "u1").current_bytes
         tool, _ = self._tool(
             opened.doc_id,
             [
@@ -156,18 +159,21 @@ class TestCeremonySurfaces(CeremonyTestBase):
 
         def racing(**kw):
             calls.append(kw["signer_index"])
-            if len(calls) == 2:  # another surface signed this step first
-                raise repo.PdfCeremonyStepConflictError(
-                    doc_id=kw["doc_id"], expected=1, actual=2
-                )
+            if len(calls) == 2:  # the app signs this step first, for real
+                app_step: dict[str, Any] = {
+                    **kw,
+                    "channel": "app",
+                    "confirmed_via_elicitation": False,
+                }
+                real(**app_step)
             return real(**kw)
 
         with patch.object(enhancer, "sign_step", side_effect=racing):
             result = asyncio.run(pdf_request_signature_enhanced(tool))
-        assert result.status == "signing_declined"
+        assert result.status == "signed"
         doc = repo.load_document(opened.doc_id, "u1")
-        assert doc.status == repo.PDF_STATUS_OPEN
-        assert doc.current_bytes == before  # director's signature discarded
+        assert doc.status == repo.PDF_STATUS_SIGNED
+        assert doc.signers_completed == 2
 
     def _director_then(self, *witness_answers):
         return [
