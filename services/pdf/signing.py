@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject, RectangleObject
 
 from common import global_config
 from common.global_config import root_dir
@@ -344,8 +345,54 @@ def _stamp_content(x: float, y: float, typed_name: str, meta_lines: list[str]) -
     return b"".join(chunks)
 
 
+def _sealed_here_and_unchanged(data: bytes) -> bool:
+    """True when ``data``'s latest signature is an intact platform seal over
+    the whole file: the seal validates against this server's sealing
+    certificate and nothing was appended after it.
+    """
+    # Local imports for the same reason as apply_pades_seal: pyHanko is heavy.
+    from pyhanko.keys import load_cert_from_pemder  # noqa: PLC0415
+    from pyhanko.pdf_utils.misc import PdfError  # noqa: PLC0415
+    from pyhanko.pdf_utils.reader import PdfFileReader  # noqa: PLC0415
+    from pyhanko.sign.general import CMSExtractionError  # noqa: PLC0415
+    from pyhanko.sign.validation import (  # noqa: PLC0415
+        SignatureCoverageLevel,
+        ValidationContext,
+        validate_pdf_signature,
+    )
+    from pyhanko.sign.validation.errors import (  # noqa: PLC0415
+        SignatureValidationError,
+    )
+
+    cert_path, _ = sealing_cert_paths()
+    try:
+        sigs = PdfFileReader(io.BytesIO(data)).embedded_signatures
+        if not sigs:
+            return False
+        context = ValidationContext(
+            trust_roots=[load_cert_from_pemder(str(cert_path))],
+            allow_fetching=False,
+        )
+        status = validate_pdf_signature(sigs[-1], context)
+    except (PdfError, CMSExtractionError, SignatureValidationError, ValueError):
+        return False
+    return bool(
+        status.intact
+        and status.valid
+        and status.trusted
+        and status.coverage == SignatureCoverageLevel.ENTIRE_FILE
+    )
+
+
 def read_embedded_audit(data: bytes) -> dict[str, Any] | None:
-    """The audit record a previous signing embedded in ``data``, if any."""
+    """The audit record a previous signing here embedded in ``data``, if any.
+
+    Only trusted when the file still carries this server's intact seal over
+    the whole file: anyone can write the metadata key into an uploaded PDF,
+    and an unverified claim must never be copied into a new sealed audit.
+    """
+    if not _sealed_here_and_unchanged(data):
+        return None
     reader = PdfReader(io.BytesIO(data))
     raw = (reader.metadata or {}).get(_AUDIT_INFO_KEY)
     if not isinstance(raw, str):
@@ -374,13 +421,15 @@ def apply_stamp_and_audit(
     writer = PdfWriter(clone_from=reader)
     target = writer.pages[min(page_no, len(writer.pages)) - 1]
     overlay = build_text_overlay_page(
-        # Absolute extent: placements use absolute coordinates, and an
-        # offset page box would otherwise leave part of the stamp outside.
-        float(target.mediabox.right),
-        float(target.mediabox.top),
+        float(target.mediabox.width),
+        float(target.mediabox.height),
         {"/MyMCPSigF1": "/Helvetica-Oblique", "/MyMCPSigF2": "/Helvetica"},
         _stamp_content(x, y, typed_name, meta_lines),
     )
+    # Placements use absolute coordinates: give the overlay the target's own
+    # box (origin included), or a page whose box does not start at (0, 0)
+    # would clip part or all of the stamp when merged.
+    overlay[NameObject("/MediaBox")] = RectangleObject(target.mediabox)
     target.merge_page(overlay)
     writer.add_metadata({_AUDIT_INFO_KEY: json.dumps(info_audit, sort_keys=True)})
     buffer = io.BytesIO()

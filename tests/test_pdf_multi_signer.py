@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from models.pdf_forms import PdfEditInput, SetFieldOp
 from models.pdf_signing import (
@@ -175,6 +175,32 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         first_info = PdfReader(io.BytesIO(sealed.current_bytes)).metadata or {}
         assert audit["earlier"] == json.loads(first_info["/MyMCPSignatureAudit"])
         assert audit["earlier"]["signers"][1]["witness"]["present_confirmed"] is True
+
+    def test_unsealed_audit_claims_are_not_carried_forward(self):
+        # Anyone can write the audit key into an uploaded PDF; without this
+        # server's intact seal it must not appear as earlier evidence.
+        writer = PdfWriter(
+            clone_from=PdfReader(io.BytesIO(make_share_certificate_pdf()))
+        )
+        writer.add_metadata(
+            {
+                "/MyMCPSignatureAudit": json.dumps(
+                    {"signers": [{"typed_name": "Forged"}]}
+                )
+            }
+        )
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        opened = self._open(buffer.getvalue(), filename="forged.pdf")
+        self._request_plan(opened.doc_id, director_and_witness())
+        self._step(opened.doc_id, DIRECTOR)
+        doc, _ = self._step(
+            opened.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+        )
+        info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
+        audit = json.loads(info["/MyMCPSignatureAudit"])
+        assert "earlier" not in audit
+        assert "Forged" not in json.dumps(audit)
 
     def test_witness_address_stamped_without_address_field(self):
         opened = self._open(make_share_certificate_pdf())

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import pypdfium2 as pdfium
 import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import NameObject, RectangleObject
@@ -51,6 +52,17 @@ from tests.pdf_url_mocks import PDF, fake_addrinfo, fake_client
 
 def _at(page: int, x: float, y: float) -> SignaturePlacement:
     return SignaturePlacement(page=page, x=x, y=y)
+
+
+def _with_boxes(media: list[float], crop: list[float] | None = None) -> bytes:
+    """A flat one-page PDF with the given MediaBox (and CropBox)."""
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_flat_pdf())))
+    writer.pages[0][NameObject("/MediaBox")] = RectangleObject(media)
+    if crop is not None:
+        writer.pages[0][NameObject("/CropBox")] = RectangleObject(crop)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
 
 
 class TestRequestReportsTheRealState(CeremonyTestBase):
@@ -95,12 +107,7 @@ class TestPlanStampsMustFit(CeremonyTestBase):
     def test_offset_page_uses_absolute_bounds(self):
         # A page whose box starts at x=100: a stamp at x=410 ends at 610,
         # inside the right edge (700) though past the page's width (600).
-        reader = PdfReader(io.BytesIO(make_flat_pdf()))
-        writer = PdfWriter(clone_from=reader)
-        writer.pages[0][NameObject("/MediaBox")] = RectangleObject([100, 0, 700, 800])
-        buffer = io.BytesIO()
-        writer.write(buffer)
-        doc_id = self._open(buffer.getvalue()).doc_id
+        doc_id = self._open(_with_boxes([100, 0, 700, 800])).doc_id
         with pytest.raises(PdfSignatureRequestError, match="outside page 1"):
             self._request_plan(
                 doc_id, [SignerSpec(role="signer", placement=_at(1, 50, 300))]
@@ -112,6 +119,29 @@ class TestPlanStampsMustFit(CeremonyTestBase):
             repo.load_document(doc_id, "u1").status
             == repo.PDF_STATUS_AWAITING_SIGNATURE
         )
+
+    def test_crop_box_beyond_the_page_is_not_signable_area(self):
+        # Viewers show only CropBox clipped to MediaBox: a stamp in the part
+        # of the CropBox past the page's right edge (612) would be invisible.
+        doc_id = self._open(_with_boxes([0, 0, 612, 792], [0, 0, 900, 792])).doc_id
+        with pytest.raises(PdfSignatureRequestError, match="run off page 1"):
+            self._request_plan(
+                doc_id, [SignerSpec(role="signer", placement=_at(1, 500, 300))]
+            )
+
+    def test_stamp_on_a_negative_origin_page_is_drawn(self):
+        # MediaBox from x=-300: a stamp at x=-250 must be drawn, not clipped.
+        doc_id = self._open(_with_boxes([-300, 0, 312, 792])).doc_id
+        self._request_plan(
+            doc_id, [SignerSpec(role="signer", placement=_at(1, -250, 300))]
+        )
+        doc, _ = self._step(doc_id, DIRECTOR)
+        page = pdfium.PdfDocument(doc.current_bytes)[0]
+        image = page.render(scale=1).to_pil().convert("L")
+        # Page pixel x = PDF x + 300; pixel y = 792 - PDF y. The flat
+        # fixture's own text starts at pixel x 372, outside this box.
+        stamp_area = image.crop((40, 420, 260, 560))
+        assert stamp_area.getextrema()[0] < 128, "no ink where the stamp goes"
 
     def test_an_already_signed_field_is_refused(self):
         doc_id = self._open(make_acroform_pdf(signed_sig_field=True)).doc_id

@@ -120,22 +120,24 @@ def _has_xfa(reader: PdfReader) -> bool:
 
 
 def page_bounds(data: bytes) -> list[tuple[float, float, float, float]]:
-    """Each page's visible area (CropBox) in absolute PDF coordinates.
+    """Each page's visible area in absolute PDF coordinates.
 
-    Placements use absolute coordinates, and a page's origin need not be
-    (0, 0), so a width/height check alone misjudges pages with an offset box.
+    That is the CropBox clipped to the MediaBox, as viewers (pdf.js included)
+    show it. Placements use absolute coordinates, and a page's origin need not
+    be (0, 0), so a width/height check alone misjudges offset pages. A page
+    whose boxes do not overlap gets an empty area, so nothing fits on it.
     """
     reader = PdfReader(io.BytesIO(data))
     _ensure_decrypted(reader)
-    return [
-        (
-            float(p.cropbox.left),
-            float(p.cropbox.bottom),
-            float(p.cropbox.right),
-            float(p.cropbox.top),
-        )
-        for p in reader.pages
-    ]
+    bounds = []
+    for p in reader.pages:
+        media, crop = p.mediabox, p.cropbox
+        left = max(float(media.left), float(crop.left))
+        bottom = max(float(media.bottom), float(crop.bottom))
+        right = min(float(media.right), float(crop.right))
+        top = min(float(media.top), float(crop.top))
+        bounds.append((left, bottom, max(left, right), max(bottom, top)))
+    return bounds
 
 
 def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspection:
