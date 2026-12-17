@@ -168,6 +168,13 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         assert doc.status == repo.PDF_STATUS_SIGNED
         sigs, status = _seal_status(doc.current_bytes)
         assert [s.field_name for s in sigs] == ["MyMCP-Seal", "MyMCP-Seal-2"]
+        # The first ceremony's evidence survives, kept apart from the new one.
+        info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
+        audit = json.loads(info["/MyMCPSignatureAudit"])
+        assert len(audit["signers"]) == 2
+        first_info = PdfReader(io.BytesIO(sealed.current_bytes)).metadata or {}
+        assert audit["earlier"] == json.loads(first_info["/MyMCPSignatureAudit"])
+        assert audit["earlier"]["signers"][1]["witness"]["present_confirmed"] is True
 
     def test_witness_address_stamped_without_address_field(self):
         opened = self._open(make_share_certificate_pdf())

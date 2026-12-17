@@ -344,6 +344,19 @@ def _stamp_content(x: float, y: float, typed_name: str, meta_lines: list[str]) -
     return b"".join(chunks)
 
 
+def read_embedded_audit(data: bytes) -> dict[str, Any] | None:
+    """The audit record a previous signing embedded in ``data``, if any."""
+    reader = PdfReader(io.BytesIO(data))
+    raw = (reader.metadata or {}).get(_AUDIT_INFO_KEY)
+    if not isinstance(raw, str):
+        return None
+    try:
+        audit = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return audit if isinstance(audit, dict) else None
+
+
 def apply_stamp_and_audit(
     data: bytes,
     placement: SignaturePlacement,
