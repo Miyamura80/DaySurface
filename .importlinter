@@ -93,15 +93,10 @@ forbidden_modules =
 name = PDF core does not import Gmail (add-on extraction seam)
 type = forbidden
 source_modules =
-    services.pdf_forms_svc
-    services.pdf_inspect
-    services.pdf_render
-    services.pdf_edit_engine
-    services.pdf_overlay
-    services.pdf_signing
-    services.pdf_documents_repo
-    services.pdf_ports
+    services.pdf
     models.pdf_forms
+    models.pdf_signing
+    models.pdf_sessions
     db.models.pdf_documents
     mcp_server.app_tools.pdf_signer
     mcp_server.enhancers.pdf_forms

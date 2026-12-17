@@ -119,6 +119,32 @@ def _has_xfa(reader: PdfReader) -> bool:
     return "/XFA" in acroform.get_object()
 
 
+def page_bounds(data: bytes) -> list[tuple[float, float, float, float]]:
+    """Each page's visible area in absolute PDF coordinates.
+
+    That is the CropBox clipped to the MediaBox, as viewers (pdf.js included)
+    show it. Placements use absolute coordinates, and a page's origin need not
+    be (0, 0), so a width/height check alone misjudges offset pages. A page
+    whose boxes do not overlap gets an empty area, so nothing fits on it.
+    """
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        _ensure_decrypted(reader)
+        bounds = []
+        for p in reader.pages:
+            media, crop = p.mediabox, p.cropbox
+            left = max(float(media.left), float(crop.left))
+            bottom = max(float(media.bottom), float(crop.bottom))
+            right = min(float(media.right), float(crop.right))
+            top = min(float(media.top), float(crop.top))
+            bounds.append((left, bottom, max(left, right), max(bottom, top)))
+    except (PdfReadError, ValueError, TypeError) as exc:
+        # pypdf raises ValueError for a box that is not four numbers; keep
+        # the same corrupt-PDF contract inspect_pdf gives for bad structure.
+        raise PdfCorruptError() from exc
+    return bounds
+
+
 def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspection:
     """Read a PDF's geometry, AcroForm inventory and (for flat PDFs) text layout."""
     ensure_pdf_magic(data)

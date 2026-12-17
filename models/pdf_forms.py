@@ -1,9 +1,9 @@
 """Pydantic contracts for the PDF form-filling + user-gated signing tools.
 
 Part of the PDF core (isolation seam): no imports from ``models.gmail``.
-Sources and destinations are discriminated unions on ``type`` - v1 ships the
-Gmail variants only, but new variants (upload, URL, filesystem) slot in
-without touching the tools' signatures. Note for future extraction: the
+Sources (Gmail attachment, upload, URL) and destinations (Gmail draft,
+download) are discriminated unions on ``type``; adapters register per type
+in ``services/pdf/ports.py``. Note for future extraction: the
 Gmail-shaped variants (``GmailAttachmentSource``, ``GmailDraftDestination``)
 live here as pure locator contracts, so pulling the PDF domain out as an
 add-on means excising those two models as well as swapping the bridge.
@@ -15,15 +15,15 @@ units are points (1/72 inch). All tools share this convention.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag
 
 
 class PdfDocStatus(StrEnum):
     """The document-session state machine's states (single source of truth).
 
-    Transitions are owned by ``services/pdf_documents_repo.py``:
+    Transitions are owned by ``services/pdf/repo.py``:
     open -> awaiting_signature -> signed (terminal), with
     awaiting_signature -> open as the user-cancel path.
     """
@@ -59,9 +59,54 @@ class GmailAttachmentSource(BaseModel):
     )
 
 
-# v1 has a single variant; becomes a discriminated union (Field
-# discriminator="type") as soon as a second source type lands.
-PdfSource = GmailAttachmentSource
+class UploadSource(BaseModel):
+    """PDF bytes supplied directly (base64), e.g. by a CLI/API caller.
+
+    Prefer a locator source in chat: these bytes pass through the model's
+    context. Size is capped by pdf_forms.max_document_bytes after decoding.
+    """
+
+    type: Literal["upload"] = "upload"
+    filename: str = Field(min_length=1, max_length=255, description="e.g. 'cert.pdf'")
+    data_base64: str = Field(min_length=1, description="Standard base64 PDF bytes")
+
+
+class UrlSource(BaseModel):
+    """Fetch the PDF server-side from a public https URL.
+
+    Private, loopback and link-local addresses are refused, as are
+    redirects to them; the download is size- and time-capped.
+    """
+
+    type: Literal["url"] = "url"
+    url: str = Field(min_length=9, max_length=2048, description="https:// URL")
+    filename: str | None = Field(
+        default=None, description="Override the filename taken from the URL"
+    )
+
+
+def _type_or(default: str):
+    """Discriminate on ``type``, falling back to the Gmail variant.
+
+    Before ``upload``/``url``/``download`` existed, ``type`` was optional and
+    defaulted to Gmail, so a tagless ``{message_id, attachment_id}`` source or
+    ``{draft_id}`` destination must still select Gmail.
+    """
+
+    def pick(value: Any) -> str:
+        if isinstance(value, dict):
+            return value.get("type", default)
+        return getattr(value, "type", default)
+
+    return Discriminator(pick)
+
+
+PdfSource = Annotated[
+    Annotated[GmailAttachmentSource, Tag("gmail_attachment")]
+    | Annotated[UploadSource, Tag("upload")]
+    | Annotated[UrlSource, Tag("url")],
+    _type_or("gmail_attachment"),
+]
 
 
 class GmailDraftDestination(BaseModel):
@@ -69,8 +114,19 @@ class GmailDraftDestination(BaseModel):
 
     type: Literal["gmail_draft"] = "gmail_draft"
     draft_id: str = Field(min_length=1)
+    replace_original: bool = Field(
+        default=False,
+        description=(
+            "Remove the draft's attachments whose filename equals the opened "
+            "document's, in the same update that attaches this one. Matching "
+            "is by filename only: if none matches, the new file is added "
+            "alongside the existing ones and the result carries a warning"
+        ),
+    )
     filename: str | None = Field(
         default=None,
+        min_length=1,
+        max_length=255,
         description=(
             "Attachment filename. Defaults to '{original-stem}-signed.pdf' for "
             "signed documents, '{original-stem}-filled.pdf' otherwise."
@@ -78,8 +134,26 @@ class GmailDraftDestination(BaseModel):
     )
 
 
-# v1 has a single variant; becomes a discriminated union alongside PdfSource.
-PdfDestination = GmailDraftDestination
+class DownloadDestination(BaseModel):
+    """Hand back a signed, expiring link to the PDF instead of delivering it.
+
+    Link only: the bytes never enter a tool result (PRD FR-10), so a signed
+    document cannot land in the conversation. The link expires after
+    pdf_forms.download_url_ttl_minutes and only serves these exact bytes.
+    Unknown keys (e.g. a ``mode: "bytes"`` request) are refused, not ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["download"] = "download"
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+PdfDestination = Annotated[
+    Annotated[GmailDraftDestination, Tag("gmail_draft")]
+    | Annotated[DownloadDestination, Tag("download")],
+    _type_or("gmail_draft"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +303,30 @@ class AddTextOp(BaseModel):
     font_size: float = Field(default=10.0, gt=0, le=72, allow_inf_nan=False)
 
 
-PdfEditOp = Annotated[SetFieldOp | AddTextOp, Field(discriminator="op")]
+class AddFieldOp(BaseModel):
+    """Create an empty form field on a (flat) PDF.
+
+    kind 'signature' makes a signature field to target with
+    pdf_request_signature; 'text' and 'date' make fillable text fields
+    ('date' is a text field labelled as a date). Never fills a value.
+    """
+
+    op: Literal["add_field"] = "add_field"
+    kind: Literal["text", "signature", "date"]
+    name: str = Field(
+        min_length=1,
+        max_length=100,
+        pattern=r"^[A-Za-z0-9_\- ]+$",
+        description="New unique field name (letters, digits, _ - and spaces)",
+    )
+    page: int = Field(ge=1, description="1-based page number")
+    x: float = Field(allow_inf_nan=False, description="Left edge, PDF user space")
+    y: float = Field(allow_inf_nan=False, description="Bottom edge, PDF user space")
+    width: float = Field(gt=0, le=2000, allow_inf_nan=False)
+    height: float = Field(gt=0, le=2000, allow_inf_nan=False)
+
+
+PdfEditOp = Annotated[SetFieldOp | AddTextOp | AddFieldOp, Field(discriminator="op")]
 
 
 class PdfEditInput(BaseModel):
@@ -269,124 +366,6 @@ class PdfEditResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# pdf_request_signature
-# ---------------------------------------------------------------------------
-
-
-class SignaturePlacement(BaseModel):
-    """Where the visible signature stamp goes.
-
-    Either ``field_name`` (an AcroForm signature field from pdf_open's
-    fields[]) or an explicit ``page``/``x``/``y`` anchor for flat PDFs -
-    exactly one of the two forms.
-    """
-
-    field_name: str | None = Field(
-        default=None,
-        description="Name of a signature-type AcroForm field to sign into",
-    )
-    page: int | None = Field(
-        default=None, ge=1, description="1-based page for flat-PDF placement"
-    )
-    x: float | None = Field(
-        default=None,
-        allow_inf_nan=False,
-        description="Left edge of the stamp, PDF user space",
-    )
-    y: float | None = Field(
-        default=None,
-        allow_inf_nan=False,
-        description="Baseline of the stamp, PDF user space (origin bottom-left)",
-    )
-
-    def is_field_based(self) -> bool:
-        return self.field_name is not None
-
-    @model_validator(mode="after")
-    def _exactly_one_form(self) -> SignaturePlacement:
-        coords = (self.page, self.x, self.y)
-        if self.field_name is not None:
-            if any(c is not None for c in coords):
-                raise ValueError(
-                    "placement takes either field_name or {page, x, y}, not both"
-                )
-        elif not all(c is not None for c in coords):
-            raise ValueError(
-                "placement needs either field_name (an AcroForm signature "
-                "field) or all of page, x, y (flat-PDF anchor, PDF user space)"
-            )
-        return self
-
-
-class PdfRequestSignatureInput(BaseModel):
-    user_id: str = ""
-    doc_id: str = Field(min_length=1)
-    placement: SignaturePlacement = Field(
-        description=(
-            "Where the signature stamp goes: a signature field's name, or "
-            "{page, x, y} in PDF user space for flat PDFs"
-        )
-    )
-
-
-class PdfRequestSignatureResult(BaseModel):
-    doc_id: str
-    status: Literal[
-        "awaiting_user_signature",
-        "signed",
-        "signing_declined",
-        "signing_unavailable",
-    ]
-    guidance: str = Field(
-        description="What happens next; relay this to the user verbatim"
-    )
-
-
-# ---------------------------------------------------------------------------
-# App-only tool payloads (pdf_signer.* - iframe only, never LLM-visible)
-# ---------------------------------------------------------------------------
-
-
-class PdfSignerDocument(BaseModel):
-    """Full document payload for the signing iframe's pdf.js viewer.
-
-    Contains the raw PDF bytes (base64) - returned ONLY by the app-only
-    ``pdf_signer.get_document`` tool, never by an LLM-visible one (FR-10).
-    """
-
-    doc_id: str
-    filename: str
-    status: PdfDocStatus
-    page_count: int
-    # Placement resolved server-side to the exact rectangle the stamp will
-    # occupy, so the iframe just scales it - stamp geometry has one owner
-    # (services/pdf_signing.py).
-    stamp_page: int | None = None
-    stamp_rect: list[float] | None = Field(
-        default=None,
-        description="Stamp footprint [x0, y0, x1, y1] in PDF user space",
-    )
-    data_base64: str
-
-
-class PdfSignResult(BaseModel):
-    """Outcome of the signing ceremony, rendered by the signing app."""
-
-    doc_id: str
-    status: Literal["signed", "declined"]
-    signed_by: str | None = None
-    signed_at_utc: str | None = None
-    message: str
-
-
-class PdfSignerCancelResult(BaseModel):
-    """User cancelled from the signing UI; the document is editable again."""
-
-    doc_id: str
-    status: Literal["open"]
-
-
-# ---------------------------------------------------------------------------
 # pdf_export
 # ---------------------------------------------------------------------------
 
@@ -409,16 +388,27 @@ class PdfExportedAttachment(BaseModel):
     attachment_id: str | None = None
 
 
+class PdfDownload(BaseModel):
+    """What a ``download`` export hands back: a signed, expiring link."""
+
+    url: str = Field(description="Signed link to the exported PDF")
+    expires_at_utc: str = Field(description="When the link stops working")
+
+
 class PdfDelivery(BaseModel):
     """What a destination adapter reports back after delivering the PDF.
 
-    ``ref_id`` is the destination-native handle (the Gmail draft id for
-    ``gmail_draft`` destinations); destination-neutral by design so the port
+    ``ref_id``, ``attachments`` and ``replaced_attachments`` are a draft
+    destination's report (``ref_id`` is the draft id); ``download`` is a
+    download destination's. Destination-neutral by design so the port
     contract stays Gmail-free.
     """
 
     ref_id: str | None = None
     attachments: list[PdfExportedAttachment] = Field(default_factory=list)
+    replaced_attachments: list[str] = Field(default_factory=list)
+    download: PdfDownload | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class PdfExportResult(BaseModel):
@@ -433,3 +423,12 @@ class PdfExportResult(BaseModel):
         default_factory=list,
         description="The destination draft's resulting attachment list",
     )
+    replaced_attachments: list[str] = Field(
+        default_factory=list,
+        description="Filenames removed from the draft (replace_original)",
+    )
+    download: PdfDownload | None = Field(
+        default=None,
+        description="The expiring download link (download destinations only)",
+    )
+    warnings: list[str] = Field(default_factory=list)

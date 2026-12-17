@@ -223,15 +223,18 @@ def service(
 
 
 def discover_services() -> None:
-    """Import every ``services.*`` submodule so @service decorators run.
+    """Import every ``services`` module, sub-packages included, so @service
+    decorators and port registrations run.
 
-    Idempotent: safe to call from multiple transports during startup.
+    Recursive, so a module added under a sub-package (``services/pdf/``)
+    registers without being listed anywhere. Idempotent: safe to call from
+    multiple transports during startup.
     """
     global _discovered
     if _discovered:
         return
-    for module_info in pkgutil.iter_modules(__path__):
-        importlib.import_module(f"services.{module_info.name}")  # noqa: TID251 - service auto-discovery so @service decorators register on startup
+    for module_info in pkgutil.walk_packages(__path__, prefix="services."):
+        importlib.import_module(module_info.name)  # noqa: TID251 - service auto-discovery so @service decorators register on startup
     _discovered = True
 
 

@@ -224,7 +224,7 @@ class TestPdfToolsWireE2E(TestTemplate):
 
     def test_pdf_open_renders_image_content_and_leaks_no_pdf_bytes(self):
         from models.pdf_forms import PdfOpenResult  # noqa: PLC0415 - test-local
-        from services.pdf_ports import ResolvedPdfSource  # noqa: PLC0415 - test-local
+        from services.pdf.ports import ResolvedPdfSource  # noqa: PLC0415 - test-local
         from tests.pdf_fixtures import make_flat_pdf  # noqa: PLC0415 - test-local
 
         pdf_bytes = make_flat_pdf()
@@ -233,7 +233,7 @@ class TestPdfToolsWireE2E(TestTemplate):
             return ResolvedPdfSource(filename="nda.pdf", data=pdf_bytes)
 
         with (
-            patch("services.pdf_forms_svc.resolve_source", _stub_resolver),
+            patch("services.pdf.forms_svc.resolve_source", _stub_resolver),
             wire_session("u-e2e-pdf") as session,
         ):
             result = session.request(

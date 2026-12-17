@@ -11,7 +11,7 @@ import pytest
 
 from common import global_config
 from db.models.pdf_documents import PdfDocument
-from services import pdf_documents_repo as repo
+from services.pdf import repo
 from tests.pdf_harness import SqlitePdfRepoTestBase
 from tests.test_template import TestTemplate
 

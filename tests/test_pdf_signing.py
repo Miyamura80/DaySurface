@@ -9,11 +9,12 @@ import io
 
 import pytest
 from pydantic import ValidationError
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject, TextStringObject
 
-from models.pdf_forms import SignaturePlacement
-from services import pdf_documents_repo as repo
-from services import pdf_signing
-from services.pdf_forms_svc import PdfSignatureRequestError
+from models.pdf_signing import SignaturePlacement
+from services.pdf import ceremony, repo, signing
+from services.pdf.ceremony import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
 
@@ -25,7 +26,7 @@ def _validate_seal(data: bytes):
     from pyhanko.sign.validation import validate_pdf_signature  # noqa: PLC0415
     from pyhanko_certvalidator import ValidationContext  # noqa: PLC0415
 
-    cert_path, _ = pdf_signing.sealing_cert_paths()
+    cert_path, _ = signing.sealing_cert_paths()
     vc = ValidationContext(
         trust_roots=[load_cert_from_pemder(str(cert_path))], allow_fetching=False
     )
@@ -133,6 +134,25 @@ class TestPerformSigning(PdfSigningTestBase):
         assert b"Eito Miyamura" in doc.current_bytes
         assert _validate_seal(doc.current_bytes).intact
 
+    def test_text_placeholder_in_an_unused_signature_field_does_not_block(self):
+        # Some forms store a plain string such as (Unsigned) in an empty
+        # signature field's /V. pyHanko reads every /V as a signature
+        # dictionary, so checking for an earlier seal must not crash on it.
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_acroform_pdf())))
+        for annot in writer.pages[0].annotations or []:
+            field = annot.get_object()
+            if field.get("/FT") == "/Sig":
+                field[NameObject("/V")] = TextStringObject("Unsigned")
+        # The audit key makes the reader go on to validate the signatures.
+        writer.add_metadata({"/MyMCPSignatureAudit": "{}"})
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        assert signing.read_embedded_audit(buffer.getvalue()) is None
+        opened = self._open(buffer.getvalue())
+        self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=300.0))
+        doc, _ = self._sign(opened.doc_id)
+        assert b"Eito Miyamura" in doc.current_bytes
+
     def test_tampering_is_detected(self):
         doc_id = self._open_awaiting()
         doc, _ = self._sign(doc_id)
@@ -143,18 +163,18 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_wrong_state_rejected(self):
         opened = self._open(make_acroform_pdf())
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             self._sign(opened.doc_id)
 
     def test_double_sign_rejected(self):
         doc_id = self._open_awaiting()
         self._sign(doc_id)
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             self._sign(doc_id)
 
     def test_empty_name_rejected(self):
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             self._sign(doc_id, typed_name="   ")
         # Failed attempt must not consume the awaiting state.
         assert (
@@ -164,7 +184,7 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_missing_consent_rejected(self):
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             self._sign(doc_id, consent=False)
 
     def test_stale_rejection_never_audits_after_signed(self):
@@ -173,8 +193,8 @@ class TestPerformSigning(PdfSigningTestBase):
         doc_id = self._open_awaiting()
         stale = repo.load_document(doc_id, "u1")
         self._sign(doc_id)
-        with pytest.raises(pdf_signing.PdfSigningInputError):
-            pdf_signing.validate_ceremony(stale, "   ", True)
+        with pytest.raises(signing.PdfSigningInputError):
+            signing.validate_ceremony(stale, "   ", True)
         events = [e["event"] for e in repo.load_document(doc_id, "u1").audit or []]
         assert "sign_rejected" not in events
         assert events[-1] == "signed"
@@ -182,8 +202,8 @@ class TestPerformSigning(PdfSigningTestBase):
     def test_rejected_submission_is_audited_while_awaiting(self):
         doc_id = self._open_awaiting()
         doc = repo.load_document(doc_id, "u1")
-        with pytest.raises(pdf_signing.PdfSigningInputError):
-            pdf_signing.validate_ceremony(doc, "", True)
+        with pytest.raises(signing.PdfSigningInputError):
+            signing.validate_ceremony(doc, "", True)
         events = [e["event"] for e in repo.load_document(doc_id, "u1").audit or []]
         assert events[-1] == "sign_rejected"
 
@@ -191,7 +211,7 @@ class TestPerformSigning(PdfSigningTestBase):
         # The stamp face is standard-14 Helvetica (Latin-1): a CJK name would
         # silently render as '?' on a legal document, so it must be refused.
         doc_id = self._open_awaiting()
-        with pytest.raises(pdf_signing.PdfSigningInputError) as exc:
+        with pytest.raises(signing.PdfSigningInputError) as exc:
             self._sign(doc_id, typed_name="宮村英人")
         assert "cannot render" in str(exc.value)
         assert (
@@ -204,7 +224,7 @@ class TestPerformSigning(PdfSigningTestBase):
         # document carrying an existing signature (gap-2 detection works on
         # real pyHanko signatures, not just synthetic /V dicts). Field-based
         # placement signs the USER'S chosen field, not a separate seal field.
-        from services.pdf_inspect import inspect_pdf  # noqa: PLC0415 - test-local
+        from services.pdf.inspection import inspect_pdf  # noqa: PLC0415 - test-local
 
         doc_id = self._open_awaiting()
         doc, _ = self._sign(doc_id)
@@ -214,7 +234,7 @@ class TestPerformSigning(PdfSigningTestBase):
     def test_coordinate_placement_seals_platform_field(self):
         # Flat PDFs have no signature field to sign into; the seal creates
         # the platform field.
-        from services.pdf_inspect import inspect_pdf  # noqa: PLC0415 - test-local
+        from services.pdf.inspection import inspect_pdf  # noqa: PLC0415 - test-local
 
         opened = self._open(make_flat_pdf())
         self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=545.0))
@@ -222,33 +242,69 @@ class TestPerformSigning(PdfSigningTestBase):
         inspection = inspect_pdf(doc.current_bytes, include_text_layout=False)
         assert inspection.existing_signatures == ["MyMCP-Seal"]
 
-    def test_abort_back_to_open(self):
+    def test_cancel_back_to_open(self):
         doc_id = self._open_awaiting()
-        doc = pdf_signing.abort_signing(
+        doc = ceremony.cancel_ceremony(
             doc_id=doc_id,
             user_id="u1",
             reason="user_cancelled_in_app",
             channel="app",
-            back_to_open=True,
         )
         assert doc.status == repo.PDF_STATUS_OPEN
+        assert doc.ceremony_id is None
         assert (doc.audit or [])[-1]["event"] == "sign_aborted"
 
-    def test_abort_stays_awaiting(self):
+    def test_declined_confirmation_stays_awaiting(self):
         doc_id = self._open_awaiting()
-        doc = pdf_signing.abort_signing(
+        ceremony_id = repo.load_document(doc_id, "u1").ceremony_id
+        assert ceremony_id is not None
+        doc = ceremony.record_declined_confirmation(
             doc_id=doc_id,
             user_id="u1",
             reason="host_confirmation_declined",
             channel="app",
-            back_to_open=False,
+            ceremony_id=ceremony_id,
         )
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert (doc.audit or [])[-1]["reason"] == "host_confirmation_declined"
 
+    def test_late_decline_never_lands_in_a_newer_ceremony(self):
+        doc_id = self._open_awaiting()
+        before = repo.load_document(doc_id, "u1")
+        with pytest.raises(repo.PdfCeremonyReplacedError):
+            ceremony.record_declined_confirmation(
+                doc_id=doc_id,
+                user_id="u1",
+                reason="host_confirmation_declined",
+                channel="app",
+                ceremony_id="an-earlier-ceremony",
+            )
+        assert repo.load_document(doc_id, "u1").audit == before.audit
+
     def test_dev_cert_is_cached(self):
-        first = pdf_signing.sealing_cert_paths()
+        first = signing.sealing_cert_paths()
         stat_before = first[0].stat().st_mtime_ns
-        second = pdf_signing.sealing_cert_paths()
+        second = signing.sealing_cert_paths()
         assert first == second
         assert second[0].stat().st_mtime_ns == stat_before
+
+
+def test_long_stamp_lines_shrink_to_the_validated_width():
+    import re  # noqa: PLC0415 - test-local
+
+    long_meta = (
+        "Signed by Alexandra Montgomery (Managing Director) on "
+        "2026-12-17T18:17:29+00:00"
+    )
+    content = signing._stamp_content(72.0, 100.0, "Alexandra Montgomery", [long_meta])
+    runs = re.findall(
+        rb"/MyMCPSigF\d ([\d.]+) Tf [\d.]+ [\d.]+ Td \((.*?)\) Tj", content
+    )
+    assert len(runs) == 2
+    for size, escaped in runs:
+        text = escaped.replace(rb"\(", b"(").replace(rb"\)", b")")
+        width = len(text) * signing._HELVETICA_EM_BOUND * float(size)
+        assert width <= signing._STAMP_WIDTH + 0.01
+    # Short lines keep the normal size.
+    short = signing._stamp_content(72.0, 100.0, "Ann", ["Signed by Ann"])
+    assert b"%.2f Tf" % signing._META_FONT_SIZE in short
