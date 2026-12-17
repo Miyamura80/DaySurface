@@ -3,7 +3,7 @@
 Every check that needs the document runs here, before anything locks:
 placements resolve, witnesses have someone to attest, no shared signature
 fields, name/address fields are writable text fields, and no two stamps
-overlap. Also the guidance text relayed to the user while a ceremony runs.
+overlap.
 """
 
 from __future__ import annotations
@@ -154,37 +154,3 @@ def open_ceremony(
     plan = CeremonyPlan.from_specs(specs)
     _check_no_overlap(plan, data)
     return inspection, plan
-
-
-# ---------------------------------------------------------------------------
-# Guidance relayed to the user (LLM-visible)
-# ---------------------------------------------------------------------------
-
-_SINGLE_GUIDANCE = (
-    "The document is now locked for signing. Only the user can sign: they "
-    "must review the document and type their full legal name in the signing "
-    "UI (or the confirmation dialog their client shows). You cannot sign on "
-    "their behalf or complete this step - tell the user the document is "
-    "ready for their signature."
-)
-
-
-def guidance(plan: CeremonyPlan, completed: int) -> str:
-    """What the model relays to the user while a ceremony is in progress."""
-    if plan.is_single:
-        return _SINGLE_GUIDANCE
-    order = ", ".join(f"{i + 1}. {e.label}" for i, e in enumerate(plan.entries))
-    text = (
-        f"The document is locked for a {plan.count}-person signing ceremony "
-        f"({order}). The signers sign one after another on this device, each "
-        "typing their own full name - you cannot sign for anyone or complete "
-        "any step. The document stays locked until the last signer finishes."
-    )
-    if plan.has_witness:
-        text += (
-            " A witness must be physically present when the person they "
-            "attest signs, and gives their own name and address."
-        )
-    if completed:
-        text += f" {completed} of {plan.count} have signed so far."
-    return text

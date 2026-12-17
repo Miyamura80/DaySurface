@@ -31,7 +31,8 @@ from models.pdf_forms import (
     UploadSource,
     UrlSource,
 )
-from models.pdf_signing import PdfListSessionsInput, SignaturePlacement
+from models.pdf_sessions import PdfListSessionsInput
+from models.pdf_signing import SignaturePlacement
 from services import _ssrf_guard as ssrf_guard
 from services import pdf_gmail_bridge as bridge
 from services.pdf_edit_engine import PdfEditBatchError
@@ -195,14 +196,18 @@ class TestDownloadDestination(PdfSigningTestBase):
     def test_bytes_mode_returns_pdf(self):
         opened = self._open(_PDF)
         result = self._export(opened.doc_id, mode="bytes")
-        assert base64.b64decode(result.data_base64 or "") == _PDF
-        assert result.download_url is None
+        assert result.download is not None
+        assert base64.b64decode(result.download.data_base64 or "") == _PDF
+        assert result.download.url is None
+        assert result.draft_id is None and result.attachments == []
 
     def test_link_serves_pdf_until_document_changes(self):
         opened = self._open(make_acroform_pdf(), filename="nda.pdf")
         result = self._export(opened.doc_id)
-        assert result.download_url and result.data_base64 is None
-        token = result.download_url.rsplit("/", 1)[-1]
+        link = result.download
+        assert link is not None and link.url and link.data_base64 is None
+        assert link.expires_at_utc
+        token = link.url.rsplit("/", 1)[-1]
         client = TestClient(_app())
         response = client.get(f"/pdf/download/{token}")
         assert response.status_code == 200
@@ -413,3 +418,13 @@ class TestListSessions(PdfSigningTestBase):
         )
         assert [s.doc_id for s in only_signed.sessions] == [signed]
         assert pdf_list_sessions(PdfListSessionsInput(user_id="u2")).sessions == []
+
+    def test_status_filter_applies_before_the_limit(self):
+        signed = self._open_awaiting()
+        self._sign(signed)
+        for _ in range(3):  # newer open sessions that would fill the limit
+            self._open(make_flat_pdf())
+        result = pdf_list_sessions(
+            PdfListSessionsInput(user_id="u1", status=PdfDocStatus.SIGNED, limit=1)
+        )
+        assert [s.doc_id for s in result.sessions] == [signed]

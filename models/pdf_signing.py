@@ -172,6 +172,20 @@ class SignerProgress(BaseModel):
     signed_at_utc: str | None = None
 
 
+class WitnessInput(BaseModel):
+    """What a witness gives at their step, besides their typed name.
+
+    Checked against the plan by the ceremony (non-empty, length, renderable,
+    stamped-line budget), since those rules depend on the document.
+    """
+
+    address: str = ""
+    present: bool = Field(
+        default=False,
+        description="Confirmed the witness statement (physically present)",
+    )
+
+
 class SignerAudit(BaseModel):
     """One signer's audit record: stamped, embedded in the PDF, kept in the trail.
 
@@ -404,40 +418,3 @@ class PdfSignerCancelResult(BaseModel):
 
     doc_id: str
     status: Literal["open"]
-
-
-# ---------------------------------------------------------------------------
-# pdf_list_sessions
-# ---------------------------------------------------------------------------
-
-
-class PdfListSessionsInput(BaseModel):
-    user_id: str = ""
-    status: PdfDocStatus | None = Field(
-        default=None, description="Only sessions in this status"
-    )
-    limit: int = Field(default=20, ge=1, le=100)
-
-
-class PdfSessionSummary(BaseModel):
-    doc_id: str
-    filename: str
-    status: PdfDocStatus
-    status_detail: str = Field(
-        description="e.g. 'open', 'awaiting signature from Witness', 'signed'"
-    )
-    source_type: str | None = None
-    source: str | None = Field(
-        default=None, description="Where the PDF came from, in words"
-    )
-    signers: list[SignerProgress] = Field(default_factory=list)
-    page_count: int
-    last_exported: str | None = Field(
-        default=None, description="Filename of the latest pdf_export, if any"
-    )
-    created_at: str
-    updated_at: str
-
-
-class PdfListSessionsResult(BaseModel):
-    sessions: list[PdfSessionSummary] = Field(default_factory=list)

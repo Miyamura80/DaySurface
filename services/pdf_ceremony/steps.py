@@ -30,7 +30,13 @@ from dataclasses import dataclass
 
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import PdfDocStatus, PdfEditOp, SetFieldOp
-from models.pdf_signing import CeremonyPlan, PlanEntry, SignerAudit, witness_statement
+from models.pdf_signing import (
+    CeremonyPlan,
+    PlanEntry,
+    SignerAudit,
+    WitnessInput,
+    witness_statement,
+)
 from services.pdf_ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
 from services.pdf_documents_repo import CeremonyUpdate, load_document, update_document
 from services.pdf_edit_engine import apply_ops
@@ -61,7 +67,7 @@ def _norm(name: str) -> str:
 
 
 def _check_witness(
-    plan: CeremonyPlan, index: int, name: str, address: str | None, present: bool
+    plan: CeremonyPlan, index: int, name: str, given: WitnessInput | None
 ) -> _Attestation:
     """Validate a witness step's inputs against the plan."""
     target = plan.attested(index)
@@ -71,7 +77,7 @@ def _check_witness(
             "The signer this witness attests has not signed yet; the witness "
             "signs after them."
         )
-    if not present:
+    if given is None or not given.present:
         raise PdfSignerStepError(
             "The witness must confirm: " + witness_statement(attested.typed_name)
         )
@@ -80,7 +86,7 @@ def _check_witness(
             "A witness cannot be the person whose signature they attest. A "
             "different person must type their own name as the witness."
         )
-    clean = " ".join((address or "").split())
+    clean = " ".join(given.address.split())
     if not clean:
         raise PdfSignerStepError("The witness must give their full address.")
     if len(clean) > _ADDRESS_MAX_CHARS:
@@ -154,8 +160,7 @@ def sign_step(
     channel: str,
     confirmed_via_elicitation: bool,
     signer_index: int | None = None,
-    witness_address: str | None = None,
-    witness_present: bool = False,
+    witness: WitnessInput | None = None,
 ) -> tuple[PdfDocument, SignerAudit]:
     """Sign the current signer's step; seals on the last. Returns (doc, audit).
 
@@ -177,10 +182,10 @@ def sign_step(
             f"Signer {signer_index + 1} is not the current signer (signer "
             f"{index + 1}, {entry.label}, signs next)."
         )
-    witness: _Attestation | None = None
+    attestation: _Attestation | None = None
     if entry.role == "witness":
-        witness = _check_witness(plan, index, name, witness_address, witness_present)
-    elif witness_address:
+        attestation = _check_witness(plan, index, name, witness)
+    elif witness is not None and witness.address.strip():
         raise PdfSignerStepError("Only a witness step takes an address.")
 
     tagged = not plan.legacy_format
@@ -195,25 +200,27 @@ def sign_step(
         label=entry.label if tagged else None,
         signer_index=index if tagged else None,
     )
-    if witness is not None:
+    if attestation is not None:
         audit = audit.model_copy(
             update={
-                "address": witness.address,
+                "address": attestation.address,
                 "witness_present_confirmed": True,
-                "witness_statement": witness_statement(witness.attests_name),
-                "attests_signer_index": witness.attests_index,
-                "attests_name": witness.attests_name,
+                "witness_statement": witness_statement(attestation.attests_name),
+                "attests_signer_index": attestation.attests_index,
+                "attests_name": attestation.attests_name,
             }
         )
     data = _fill_fields(
-        doc.current_bytes, entry, name, witness.address if witness else None
+        doc.current_bytes, entry, name, attestation.address if attestation else None
     )
     entry.signed = audit
     data = apply_stamp_and_audit(
         data,
         entry.placement,
         name,
-        _meta_lines(plan, entry, audit, witness.stamped_lines if witness else []),
+        _meta_lines(
+            plan, entry, audit, attestation.stamped_lines if attestation else []
+        ),
         _info_audit(plan, index),
     )
     last = plan.is_last(index)

@@ -11,13 +11,13 @@ from urllib.parse import urlsplit
 
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import PdfDocStatus
-from models.pdf_signing import (
+from models.pdf_sessions import (
     PdfListSessionsInput,
     PdfListSessionsResult,
     PdfSessionSummary,
 )
 from services import service
-from services.pdf_ceremony import plan_of
+from services.pdf_ceremony import plan_of, wording
 from services.pdf_documents_repo import list_documents
 
 
@@ -42,12 +42,8 @@ def _status_detail(doc: PdfDocument) -> tuple[str, list]:
     plan = plan_of(doc)
     completed = plan.count if status == PdfDocStatus.SIGNED else doc.signers_completed
     rows = plan.progress(completed)
-    current = plan.current(completed)
-    if status == PdfDocStatus.AWAITING_SIGNATURE and current is not None:
-        detail = f"awaiting signature from {plan.entries[current].label}"
-        if not plan.is_single:
-            detail += f" ({completed} of {plan.count} signed)"
-        return detail, rows
+    if status == PdfDocStatus.AWAITING_SIGNATURE:
+        return wording.status_line(plan, completed) or status.value, rows
     return status.value, rows
 
 
@@ -72,12 +68,9 @@ def _last_export(doc: PdfDocument) -> str | None:
     output_model=PdfListSessionsResult,
 )
 def pdf_list_sessions(input: PdfListSessionsInput) -> PdfListSessionsResult:
-    # Over-fetch then filter: the status filter is rare and the cap small.
-    docs = list_documents(input.user_id, limit=100 if input.status else input.limit)
+    docs = list_documents(input.user_id, limit=input.limit, status=input.status)
     out: list[PdfSessionSummary] = []
     for doc in docs:
-        if input.status is not None and doc.status != input.status:
-            continue
         detail, rows = _status_detail(doc)
         out.append(
             PdfSessionSummary(
@@ -94,6 +87,4 @@ def pdf_list_sessions(input: PdfListSessionsInput) -> PdfListSessionsResult:
                 updated_at=doc.updated_at.isoformat(timespec="seconds"),
             )
         )
-        if len(out) >= input.limit:
-            break
     return PdfListSessionsResult(sessions=out)

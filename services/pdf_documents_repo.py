@@ -12,6 +12,7 @@ tasks/prd-pdf-forms-digital-signatures.md.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,8 +42,14 @@ _VALID_TRANSITIONS: dict[PdfDocStatus, frozenset[PdfDocStatus]] = {
     PdfDocStatus.SIGNED: frozenset(),
 }
 
-# Sentinel distinguishing "leave placement untouched" from "clear it".
-_UNSET: Any = object()
+
+class _Unset(enum.Enum):
+    """Type of the "leave this column alone" marker (None means "clear it")."""
+
+    UNSET = enum.auto()
+
+
+_UNSET = _Unset.UNSET
 
 
 class PdfDocumentError(ModelFacingError):
@@ -101,13 +108,14 @@ class PdfCeremonyStepConflictError(PdfDocumentError):
 class CeremonyUpdate:
     """Multi-signer column changes for :func:`update_document`.
 
-    Fields left at their defaults are not written. ``_UNSET`` (not None) is
-    the "leave alone" marker for the nullable columns, so None can clear them.
+    Column writes default to ``_UNSET`` ("leave alone"), so None can clear a
+    nullable column. The ``expect_*`` conditions default to None ("no
+    condition").
     """
 
-    signers: list[dict[str, Any]] | None = _UNSET
-    signers_completed: int | None = None
-    presign_bytes: bytes | None = _UNSET
+    signers: list[dict[str, Any]] | None | _Unset = _UNSET
+    signers_completed: int | _Unset = _UNSET
+    presign_bytes: bytes | None | _Unset = _UNSET
     expect_signers_completed: int | None = None
     # Required status for the write (checked and CAS-filtered): a ceremony
     # step must not land on a document a concurrent cancel just reopened.
@@ -168,7 +176,7 @@ def _ceremony_values(ceremony: CeremonyUpdate) -> dict[str, Any]:
     values: dict[str, Any] = {}
     if ceremony.signers is not _UNSET:
         values["signers"] = ceremony.signers
-    if ceremony.signers_completed is not None:
+    if ceremony.signers_completed is not _UNSET:
         values["signers_completed"] = ceremony.signers_completed
     if ceremony.presign_bytes is not _UNSET:
         values["presign_bytes"] = ceremony.presign_bytes
@@ -219,7 +227,7 @@ def _build_update_values(
     data: bytes | None,
     page_count: int | None,
     new_status: PdfDocStatus | None,
-    placement: dict[str, Any] | None,
+    placement: dict[str, Any] | None | _Unset,
     audit_event: dict[str, Any] | None,
     ceremony: CeremonyUpdate | None = None,
 ) -> dict[Any, Any]:
@@ -263,7 +271,7 @@ def update_document(
     data: bytes | None = None,
     page_count: int | None = None,
     new_status: PdfDocStatus | None = None,
-    placement: dict[str, Any] | None = _UNSET,
+    placement: dict[str, Any] | None | _Unset = _UNSET,
     audit_event: dict[str, Any] | None = None,
     audit_only_if_status: PdfDocStatus | None = None,
     ceremony: CeremonyUpdate | None = None,
@@ -360,15 +368,18 @@ def sweep_expired_documents() -> int:
     return int(removed)
 
 
-def list_documents(user_id: str, *, limit: int) -> list[PdfDocument]:
+def list_documents(
+    user_id: str, *, limit: int, status: PdfDocStatus | None = None
+) -> list[PdfDocument]:
     """The owner's sessions, newest activity first - metadata columns only.
 
-    The byte columns are deferred so listing never pulls whole PDFs into
+    ``status`` filters in SQL, so the limit applies after the filter. The
+    byte columns are deferred so listing never pulls whole PDFs into
     memory; callers must not touch ``original_bytes``/``current_bytes``/
     ``presign_bytes`` on the returned rows.
     """
     with use_db_session() as session:
-        return (
+        query = (
             session.query(PdfDocument)
             .options(
                 defer(PdfDocument.original_bytes),
@@ -376,7 +387,7 @@ def list_documents(user_id: str, *, limit: int) -> list[PdfDocument]:
                 defer(PdfDocument.presign_bytes),
             )
             .filter(PdfDocument.user_id == user_id)
-            .order_by(PdfDocument.updated_at.desc())
-            .limit(limit)
-            .all()
         )
+        if status is not None:
+            query = query.filter(PdfDocument.status == status.value)
+        return query.order_by(PdfDocument.updated_at.desc()).limit(limit).all()

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from common import global_config
 from db.models.pdf_documents import PdfDocument
-from models.pdf_forms import DownloadDestination, PdfDelivery
+from models.pdf_forms import DownloadDestination, PdfDelivery, PdfDownload
 from services import ModelFacingError
 from services.pdf_documents_repo import load_document
 from services.pdf_ports import ExportContext, register_destination_handler
@@ -111,7 +111,9 @@ def _deliver_download(
     ctx: ExportContext,
 ) -> PdfDelivery:
     if destination.mode == "bytes":
-        return PdfDelivery(data_base64=base64.b64encode(data).decode("ascii"))
+        return PdfDelivery(
+            download=PdfDownload(data_base64=base64.b64encode(data).decode("ascii"))
+        )
     ttl = dt.timedelta(minutes=global_config.pdf_forms.download_url_ttl_minutes)
     expires = dt.datetime.now(dt.UTC) + ttl
     token = mint_token(
@@ -131,8 +133,10 @@ def _deliver_download(
         ]
     )
     return PdfDelivery(
-        download_url=f"{base or ''}{DOWNLOAD_PATH}{token}",
-        expires_at_utc=expires.isoformat(timespec="seconds"),
+        download=PdfDownload(
+            url=f"{base or ''}{DOWNLOAD_PATH}{token}",
+            expires_at_utc=expires.isoformat(timespec="seconds"),
+        ),
         warnings=warnings,
     )
 

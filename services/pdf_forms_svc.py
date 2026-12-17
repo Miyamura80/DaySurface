@@ -362,11 +362,9 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         status="signed" if signed else "open",
         filename=filename,
         destination_type=input.destination.type,
-        draft_id=delivery.ref_id if input.destination.type == "gmail_draft" else None,
+        draft_id=delivery.ref_id,
         attachments=delivery.attachments,
         replaced_attachments=delivery.replaced_attachments,
-        download_url=delivery.download_url,
-        expires_at_utc=delivery.expires_at_utc,
-        data_base64=delivery.data_base64,
+        download=delivery.download,
         warnings=delivery.warnings,
     )

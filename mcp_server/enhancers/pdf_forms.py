@@ -36,9 +36,10 @@ from models.pdf_signing import (
     CeremonyPlan,
     PdfRequestSignatureInput,
     PdfRequestSignatureResult,
+    WitnessInput,
 )
 from services import ModelFacingError
-from services.pdf_ceremony import abort_signing, plan_of, sign_step
+from services.pdf_ceremony import abort_signing, plan_of, sign_step, wording
 from services.pdf_documents_repo import load_document
 
 SIGNER_APP_URI = "ui://daysurface/pdf_signer"
@@ -83,6 +84,10 @@ class _ElicitedSignature(BaseModel):
         description=("I agree that typing my name constitutes my electronic signature")
     )
 
+    def witness(self) -> WitnessInput | None:
+        """A plain signer gives no witness inputs."""
+        return None
+
 
 class _ElicitedWitnessSignature(_ElicitedSignature):
     """Witness step: also their address and the presence confirmation."""
@@ -92,6 +97,9 @@ class _ElicitedWitnessSignature(_ElicitedSignature):
         description="I confirm I was physically present when the signer signed"
     )
 
+    def witness(self) -> WitnessInput:
+        return WitnessInput(address=self.address, present=self.present)
+
 
 _UNAVAILABLE_ELICIT = (
     "This client advertised elicitation but failed to show the signing "
@@ -99,25 +107,6 @@ _UNAVAILABLE_ELICIT = (
     "(any signatures from this attempt were discarded); the filled PDF can "
     "be exported with pdf_export and signed elsewhere."
 )
-
-
-def _step_message(doc, plan: CeremonyPlan, index: int) -> str:
-    entry = plan.entries[index]
-    if plan.is_single:
-        return (
-            f"'{doc.filename}' is ready to sign. Type your full legal name to "
-            "sign it - this applies your electronic signature and seals the "
-            "document."
-        )
-    head = (
-        f"'{doc.filename}' - signer {index + 1} of {plan.count}: "
-        f"{entry.label}. Hand the device to the {entry.label.lower()}; "
-        "only they may fill this in, in their own name."
-    )
-    if entry.role == "witness":
-        statement = plan.witness_statement_for(index)
-        return f'{head} Before signing, the witness confirms: "{statement}"'
-    return head
 
 
 async def _elicit_ceremony(
@@ -151,7 +140,8 @@ async def _elicit_ceremony(
         schema = _ElicitedWitnessSignature if witness else _ElicitedSignature
         try:
             elicited = await tool.elicit(
-                message=_step_message(doc, plan, index), schema=schema
+                message=wording.elicitation_prompt(plan, index, doc.filename),
+                schema=schema,
             )
         except MCPError:
             # Declared-but-broken host (see pdf_signer.sign for the Goose
@@ -195,11 +185,7 @@ async def _elicit_ceremony(
                 channel="elicitation",
                 confirmed_via_elicitation=True,
                 signer_index=index,
-                witness_address=answer.address
-                if isinstance(answer, _ElicitedWitnessSignature)
-                else None,
-                witness_present=isinstance(answer, _ElicitedWitnessSignature)
-                and answer.present,
+                witness=answer.witness(),
             )
         except ModelFacingError as exc:
             # Any rejected step - bad inputs, a lost step race, a state
@@ -220,21 +206,13 @@ async def _elicit_ceremony(
 
 
 def _signed_result(doc_id: str, plan: CeremonyPlan) -> PdfRequestSignatureResult:
-    if plan.is_single and plan.entries[0].signed:
-        audit = plan.entries[0].signed
-        text = (
-            f"Signed by {audit.typed_name} on {audit.signed_at_utc} and sealed. "
-            "The document is now immutable; use pdf_export to deliver it."
-        )
-    else:
-        text = (
-            f"All {plan.count} signers have signed and the document is sealed. "
-            "It is now immutable; use pdf_export to deliver it."
-        )
     return PdfRequestSignatureResult(
         doc_id=doc_id,
         status="signed",
-        guidance=text,
+        guidance=(
+            f"{wording.all_signed(plan)} and the document is sealed. It is now "
+            "immutable; use pdf_export to deliver it."
+        ),
         signers=plan.progress(plan.count),
     )
 

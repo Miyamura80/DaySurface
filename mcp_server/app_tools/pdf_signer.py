@@ -38,8 +38,15 @@ from models.pdf_signing import (
     PdfSignerDocument,
     PdfSignResult,
     SignerStamp,
+    WitnessInput,
 )
-from services.pdf_ceremony import abort_signing, plan_of, sign_step, stamp_rect_for
+from services.pdf_ceremony import (
+    abort_signing,
+    plan_of,
+    sign_step,
+    stamp_rect_for,
+    wording,
+)
 from services.pdf_documents_repo import load_document
 from services.pdf_signing import validate_ceremony
 
@@ -179,49 +186,34 @@ async def sign(
         channel="app",
         confirmed_via_elicitation=confirmed,
         signer_index=signer_index,
-        witness_address=witness_address,
-        witness_present=witness_present,
+        witness=WitnessInput(address=witness_address or "", present=witness_present)
+        if witness_address is not None or witness_present
+        else None,
     )
+    plan = plan_of(signed_doc)
     if signed_doc.status != PdfDocStatus.SIGNED:
-        nxt = plan_of(signed_doc).entries[signed_doc.signers_completed]
         return PdfSignResult(
             doc_id=signed_doc.doc_id,
             status="step_signed",
             signed_by=audit.typed_name,
             signed_at_utc=audit.signed_at_utc,
             next_signer=signed_doc.signers_completed,
-            message=(
-                f"Signed by {audit.typed_name}. Next: {nxt.label} - hand "
-                "them the device to sign in their own name."
-            ),
+            message=wording.step_signed(plan, audit, signed_doc.signers_completed),
         )
     return PdfSignResult(
         doc_id=signed_doc.doc_id,
         status="signed",
         signed_by=audit.typed_name,
         signed_at_utc=audit.signed_at_utc,
-        message=f"Signed by {audit.typed_name} on {audit.signed_at_utc}.",
+        message=f"{wording.all_signed(plan)}.",
     )
 
 
 def _confirmation_message(doc, name: str) -> str:
     """Host-dialog text for the current step (the last step also seals)."""
     plan = plan_of(doc)
-    index = plan.current(doc.signers_completed)
-    if plan.is_single or index is None:
-        return (
-            f"Sign '{doc.filename}' as \"{name}\"? This applies your "
-            "electronic signature and seals the document - it cannot be "
-            "edited afterwards."
-        )
-    tail = (
-        "This is the last signature: the document is then sealed and cannot be edited."
-        if plan.is_last(index)
-        else "The next signer signs after you."
-    )
-    return (
-        f"Sign '{doc.filename}' as \"{name}\" ({plan.entries[index].label}, "
-        f"signer {index + 1} of {plan.count})? {tail}"
+    return wording.confirm_prompt(
+        plan, plan.current(doc.signers_completed), doc.filename, name
     )
 
 

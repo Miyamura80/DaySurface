@@ -364,20 +364,31 @@ class PdfExportedAttachment(BaseModel):
     attachment_id: str | None = None
 
 
+class PdfDownload(BaseModel):
+    """What a ``download`` export hands back: a signed link or the bytes."""
+
+    url: str | None = Field(default=None, description="Signed link (mode='url')")
+    expires_at_utc: str | None = Field(
+        default=None, description="When the link stops working (mode='url')"
+    )
+    data_base64: str | None = Field(
+        default=None, description="PDF bytes, base64 (mode='bytes' only)"
+    )
+
+
 class PdfDelivery(BaseModel):
     """What a destination adapter reports back after delivering the PDF.
 
-    ``ref_id`` is the destination-native handle (the Gmail draft id for
-    ``gmail_draft`` destinations); destination-neutral by design so the port
+    ``ref_id``, ``attachments`` and ``replaced_attachments`` are a draft
+    destination's report (``ref_id`` is the draft id); ``download`` is a
+    download destination's. Destination-neutral by design so the port
     contract stays Gmail-free.
     """
 
     ref_id: str | None = None
     attachments: list[PdfExportedAttachment] = Field(default_factory=list)
     replaced_attachments: list[str] = Field(default_factory=list)
-    download_url: str | None = None
-    expires_at_utc: str | None = None
-    data_base64: str | None = None
+    download: PdfDownload | None = None
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -397,11 +408,7 @@ class PdfExportResult(BaseModel):
         default_factory=list,
         description="Filenames removed from the draft (replace_original)",
     )
-    download_url: str | None = Field(
-        default=None, description="Signed link (download, mode='url')"
-    )
-    expires_at_utc: str | None = None
-    data_base64: str | None = Field(
-        default=None, description="PDF bytes (download, mode='bytes' only)"
+    download: PdfDownload | None = Field(
+        default=None, description="The link or bytes (download destinations only)"
     )
     warnings: list[str] = Field(default_factory=list)

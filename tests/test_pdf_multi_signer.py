@@ -29,6 +29,7 @@ from models.pdf_signing import (
     SignaturePlacement,
     SignerFields,
     SignerSpec,
+    WitnessInput,
 )
 from services import pdf_documents_repo as repo
 from services.pdf_ceremony import (
@@ -102,7 +103,19 @@ class _Base(PdfSigningTestBase):
         self._request_plan(opened.doc_id, _director_and_witness())
         return opened.doc_id
 
-    def _step(self, doc_id: str, name: str, **kw):
+    def _step(
+        self,
+        doc_id: str,
+        name: str,
+        *,
+        witness_address: str | None = None,
+        witness_present: bool = False,
+        **kw,
+    ):
+        if witness_address is not None or witness_present:
+            kw["witness"] = WitnessInput(
+                address=witness_address or "", present=witness_present
+            )
         return sign_step(
             doc_id=doc_id,
             user_id="u1",

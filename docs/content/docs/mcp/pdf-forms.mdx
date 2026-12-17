@@ -131,8 +131,8 @@ must be physically present, although the signature itself may be electronic.
 | `pdf_export` destination | |
 |---|---|
 | `{type: "gmail_draft", draft_id, replace_original?}` | Attach to a draft; `replace_original: true` then removes the draft's copies of the original file (matched by filename) in the same update that adds the new one |
-| `{type: "download", mode: "url"}` | Signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes`, bound to the exact exported bytes |
-| `{type: "download", mode: "bytes"}` | Base64 in the result |
+| `{type: "download", mode: "url"}` | `download.url`: a signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes` (until `download.expires_at_utc`), bound to the exact exported bytes |
+| `{type: "download", mode: "bytes"}` | `download.data_base64` in the result |
 
 On flat PDFs, `pdf_edit` can create empty fields first -
 `{op: "add_field", kind: "signature" | "text" | "date", name, page, x, y,
