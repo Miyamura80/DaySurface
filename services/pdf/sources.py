@@ -21,7 +21,7 @@ import binascii
 import re
 import time
 from pathlib import PurePosixPath
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -38,6 +38,7 @@ from services._ssrf_guard import (
 from services.pdf.ports import ResolvedPdfSource, register_source_resolver
 
 _FALLBACK_NAME = "document.pdf"
+_DOWNLOAD_FAILED = "Could not download the URL (the connection failed)."
 _DISPOSITION_NAME = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", re.I)
 
 
@@ -65,6 +66,11 @@ def _resolve_upload(user_id: str, source: UploadSource) -> ResolvedPdfSource:
         raise PdfSourceError(
             "upload.data_base64 is not valid standard base64."
         ) from exc
+    if len(data) > max_bytes:
+        # The pre-decode check allows a few bytes of base64 slack.
+        raise PdfSourceError(
+            f"upload is over the {max_bytes}-byte limit (pdf_forms.max_document_bytes)."
+        )
     return ResolvedPdfSource(filename=_safe_filename(source.filename), data=data)
 
 
@@ -83,8 +89,17 @@ def _http_client(deadline: float) -> httpx.Client:
     return build_client(timeout=timeout, deadline=deadline)
 
 
+def _split(url: str) -> SplitResult:
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError as exc:  # e.g. an unbalanced IPv6 bracket
+        raise PdfSourceError("The URL is malformed.") from exc
+    return parts
+
+
 def _pinned_request(client: httpx.Client, url: str, deadline: float) -> httpx.Response:
-    parts = urlsplit(url)
+    parts = _split(url)
     if parts.scheme != "https" or not parts.hostname:
         raise PdfSourceError("Only https:// URLs can be opened.")
     if parts.username or parts.password:
@@ -135,7 +150,7 @@ def _filename_from(response: httpx.Response, url: str) -> str:
     match = _DISPOSITION_NAME.search(response.headers.get("content-disposition", ""))
     if match:
         return _safe_filename(unquote(match.group(1)))
-    return _safe_filename(unquote(urlsplit(url).path))
+    return _safe_filename(unquote(_split(url).path))
 
 
 def _resolve_url(user_id: str, source: UrlSource) -> ResolvedPdfSource:
@@ -150,13 +165,17 @@ def _resolve_url(user_id: str, source: UrlSource) -> ResolvedPdfSource:
             except httpx.TimeoutException as exc:
                 raise PdfSourceError("Downloading the URL took too long.") from exc
             except httpx.HTTPError as exc:
-                raise PdfSourceError(f"Could not download the URL: {exc}") from exc
+                # Fixed text: httpx messages can carry hosts and transport detail.
+                raise PdfSourceError(_DOWNLOAD_FAILED) from exc
             try:
                 if response.is_redirect:
                     location = response.headers.get("location")
                     if not location:
                         raise PdfSourceError("Redirect without a Location header.")
-                    url = urljoin(url, location)
+                    try:
+                        url = urljoin(url, location)
+                    except ValueError as exc:
+                        raise PdfSourceError("The URL is malformed.") from exc
                     continue
                 if response.status_code != 200:
                     raise PdfSourceError(
@@ -167,12 +186,27 @@ def _resolve_url(user_id: str, source: UrlSource) -> ResolvedPdfSource:
                 except httpx.TimeoutException as exc:
                     raise PdfSourceError("Downloading the URL took too long.") from exc
                 except httpx.HTTPError as exc:
-                    raise PdfSourceError(f"Could not download the URL: {exc}") from exc
+                    raise PdfSourceError(_DOWNLOAD_FAILED) from exc
                 name = source.filename or _filename_from(response, url)
                 return ResolvedPdfSource(filename=_safe_filename(name), data=data)
             finally:
                 response.close()
     raise PdfSourceError(f"Too many redirects (more than {hops}).")
+
+
+def redacted_url(url: str) -> str:
+    """The URL without query, fragment or credentials, for storing.
+
+    Presigned links carry their access token in the query string; the bytes
+    are already stored, so the token has no further use and is not kept.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{host}{port}{parts.path}"
 
 
 register_source_resolver("upload", _resolve_upload)

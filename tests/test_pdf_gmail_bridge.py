@@ -247,6 +247,7 @@ class TestGmailDraftDestination(TestTemplate):
                 _PDF,
                 ExportContext(doc_id="doc", original_filename="nda.pdf"),
             )
+        assert add_mock.call_count == 1  # one draft rebuild, not several
         kwargs = add_mock.call_args.kwargs
         assert kwargs["draft_id"] == "d1"
         sent = kwargs["attachment"]

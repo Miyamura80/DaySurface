@@ -34,9 +34,10 @@ a signature.
               └───────────────────────────────────────────┘ └─────────────┘
 ```
 
-The PDF bytes never enter a tool result: all state lives server-side in a
-document session keyed by `doc_id`, the iframe fetches bytes through app-only
-tools, and export attaches server-to-server or returns a signed download
+The PDF bytes never enter an LLM-visible tool result: all state lives
+server-side in a document session keyed by `doc_id`, the iframe fetches the
+bytes through the app-only `pdf_signer.get_document` (whose result does carry
+them, as `data_base64`, to the iframe only), and export attaches server-to-server or returns a signed download
 link. (`upload` sources carry base64 in from the caller - meant for CLI/API
 use.) Page renders
 (`render_pages`) travel as PNG images so vision-capable hosts can verify
@@ -65,9 +66,11 @@ bottom-left corner, units in points (1/72 inch).
   signing first) and defaults the filename to `{stem}-signed.pdf` /
   `{stem}-filled.pdf`.
 - Sessions are swept after `pdf_forms.session_ttl_hours` (config) of
-  inactivity. `pdf_list_sessions` shows each session's status
-  (`open`, `awaiting signature from Witness (1 of 2 signed)`, `signed`), its
-  source and its last export.
+  inactivity. `pdf_list_sessions` shows each session's `status` (the enum:
+  `open`, `awaiting_signature` or `signed`) and a human-readable
+  `status_detail` (e.g. `awaiting signature from Witness (1 of 2 signed)`) -
+  filter and branch on `status`, show `status_detail` - plus its source
+  (URLs without their query string) and its last export.
 
 ## Several signers and witnesses
 
@@ -92,10 +95,15 @@ signature". Pass `signers` instead of `placement`, in signing order:
              │ step 2: witness types name + address, ticks        ▲
              │   "I confirm I was physically present when         │
              │    <director> signed." → stamp + audit ────────────┘
-             │ cancel / decline at any step → back to open,
+             │ cancel at any step → back to open,
              │   signatures from this ceremony discarded
 ```
 
+- **Cancel versus decline.** Cancelling (the app's Cancel, or a decline or
+  failure in the chat-prompt fallback) ends the ceremony and discards its
+  signatures. Declining only the host's extra "Sign now?" confirmation in
+  the signing app keeps the ceremony `awaiting_signature` with every earlier
+  signature, so that signer can try again.
 - Everyone signs **on the same device, one after another** - the witness is
   in the room. Each signer types their own name into their own stamp; the
   signing app clears the form and hands over between steps.
@@ -111,11 +119,13 @@ signature". Pass `signers` instead of `placement`, in signing order:
   they confirmed, and which signer they attest.
 - The document stays `awaiting_signature` for the whole ceremony - `pdf_edit`
   and `pdf_export` are refused until the last signer finishes - and the
-  PAdES seal is applied **once**, at the end, into the first signer's
-  signature field.
+  PAdES seal is applied **once**, at the end: into the first signer's
+  signature field when that signer was placed by field, otherwise into a
+  dedicated `MyMCP-Seal` field. A later signer's field is never used.
 - Plans are checked before anything locks: placements must resolve, signers
-  need distinct signature fields, stamps must not overlap, and name/address
-  fields must be writable text fields.
+  need distinct, empty signature fields, coordinate stamps must fit on the
+  page, stamps must not overlap, labels must be renderable (Latin-1), and
+  name/address fields must be writable text fields.
 - A plain `placement` is a one-signer plan and behaves exactly as before.
 
 Witness presence is recorded as the witness's own confirmation; the server

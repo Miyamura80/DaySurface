@@ -28,7 +28,10 @@ def _content_disposition(filename: str) -> str:
         .replace("?", "_")
         or "document.pdf"
     )
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+    # Bytes, not str: a stored name with a lone surrogate must not 500 here.
+    # safe="" so "/" is escaped too, as RFC 5987's attr-char requires.
+    encoded = quote(filename.encode("utf-8", "replace"), safe="")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
 @router.get("/pdf/download/{token}", include_in_schema=False)

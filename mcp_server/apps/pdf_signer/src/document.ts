@@ -88,9 +88,26 @@ export type RenderedPage = {
   url: string;
   cssWidth: number;
   cssHeight: number;
-  scale: number;
-  pdfHeight: number;
+  /** PDF user space -> CSS pixels for this page, rotation included
+   *  (pdf.js viewport transform: [a, b, c, d, e, f]). */
+  transform: number[];
 };
+
+/** A PDF-space rect [x0, y0, x1, y1] as a CSS box on its rendered page.
+ *  Maps both corners through the page's own transform, so rotated pages and
+ *  non-zero MediaBox origins put the highlight exactly over the stamp. */
+export function cssBox(page: Pick<RenderedPage, "transform">, rect: number[]) {
+  const [a, b, c, d, e, f] = page.transform;
+  const at = (x: number, y: number) => [a * x + c * y + e, b * x + d * y + f];
+  const [p0x, p0y] = at(rect[0], rect[1]);
+  const [p1x, p1y] = at(rect[2], rect[3]);
+  return {
+    left: Math.min(p0x, p1x),
+    top: Math.min(p0y, p1y),
+    width: Math.abs(p1x - p0x),
+    height: Math.abs(p1y - p0y),
+  };
+}
 
 const PAGE_TARGET_WIDTH = 640;
 
@@ -127,8 +144,7 @@ export async function renderAllPages(dataBase64: string): Promise<RenderedPage[]
       url: canvas.toDataURL("image/png"),
       cssWidth: unscaled.width * scale,
       cssHeight: unscaled.height * scale,
-      scale,
-      pdfHeight: unscaled.height,
+      transform: page.getViewport({ scale }).transform,
     });
   }
   return pages;
@@ -142,7 +158,11 @@ type Highlight = { key: string; rect: number[]; label: string; active: boolean }
 // from the final sign result (the loaded document predates that signature).
 export function signedNames(steps: SignerStep[], lastSignedBy?: string | null): string[] {
   const names = steps.map((s) => s.signed_by).filter((n): n is string => !!n);
-  if (lastSignedBy && !names.includes(lastSignedBy)) names.push(lastSignedBy);
+  // By count, not by name: two signers may share a full name, and each one
+  // still signed. The final signer is missing only if a step is unsigned.
+  if (lastSignedBy && (steps.length === 0 || names.length < steps.length)) {
+    names.push(lastSignedBy);
+  }
   return names;
 }
 

@@ -18,6 +18,7 @@ from models.pdf_signing import (
 )
 from services import ModelFacingError
 from services.pdf.inspection import PdfInspection, inspect_pdf
+from services.pdf.overlay import unencodable_pdf_text
 from services.pdf.signing import (
     DEFAULT_META_LINES,
     PdfPlacementResolutionError,
@@ -96,6 +97,13 @@ def _check_placement(placement: SignaturePlacement, inspection: PdfInspection) -
                 f"Field {placement.field_name!r} is a {field.field_type} field, "
                 "not a signature field. Use {page, x, y} placement instead."
             )
+        if field.value is not None:
+            # Already signed: stamping over it would break that signature,
+            # and the final seal could never be written into it.
+            raise PdfSignatureRequestError(
+                f"Field {placement.field_name!r} already holds a signature; "
+                "choose an empty signature field or {page, x, y} placement."
+            )
     elif placement.page is not None and placement.page > inspection.page_count:
         raise PdfSignatureRequestError(
             f"placement page {placement.page} out of range "
@@ -135,9 +143,24 @@ def _check_signer_fields(specs: list[SignerSpec], inspection: PdfInspection) -> 
             used.add(name)
 
 
-def _check_no_overlap(plan: CeremonyPlan, data: bytes) -> None:
+def _check_stamps(plan: CeremonyPlan, data: bytes, inspection: PdfInspection) -> None:
+    """Every stamp fits: coordinate stamps wholly on their page, none overlapping.
+
+    The anchor check in ``_check_placement`` is not enough: the stamp extends
+    right of and below its anchor, so an anchor near an edge would push the
+    signature off the page. Field placements keep their author-drawn spot.
+    """
     rects = [stamp_rect_for(data, entry) for entry in plan.entries]
     for i, (page_i, rect_i) in enumerate(rects):
+        if not plan.entries[i].placement.is_field_based():
+            size = inspection.page_sizes[page_i - 1]
+            x0, y0, x1, y1 = rect_i
+            if x0 < 0 or y0 < 0 or x1 > size.width or y1 > size.height:
+                raise PdfSignatureRequestError(
+                    f"signers[{i}]'s stamp ({x1 - x0:.0f} x {y1 - y0:.0f} pt from "
+                    f"its anchor) would run off page {page_i} ({size.width} x "
+                    f"{size.height} pt); move it further from the edge."
+                )
         for j in range(i):
             page_j, rect_j = rects[j]
             if page_i == page_j and rects_overlap(rect_i, rect_j):
@@ -171,6 +194,13 @@ def open_ceremony(
             "Two signers share a signature field; each needs their own."
         )
     _check_signer_fields(specs, inspection)
+    for i, spec in enumerate(specs):
+        if bad := unencodable_pdf_text(spec.display_label()):
+            # Same rule as names: the stamp must show exactly what the audit says.
+            raise PdfSignatureRequestError(
+                f"signers[{i}].label contains characters the stamp cannot "
+                f"render: {bad!r}. Use a Latin-script label."
+            )
     plan = CeremonyPlan.from_request(request)
-    _check_no_overlap(plan, data)
+    _check_stamps(plan, data, inspection)
     return inspection, plan

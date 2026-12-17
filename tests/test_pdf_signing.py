@@ -235,14 +235,30 @@ class TestPerformSigning(PdfSigningTestBase):
 
     def test_declined_confirmation_stays_awaiting(self):
         doc_id = self._open_awaiting()
+        ceremony_id = repo.load_document(doc_id, "u1").ceremony_id
+        assert ceremony_id is not None
         doc = ceremony.record_declined_confirmation(
             doc_id=doc_id,
             user_id="u1",
             reason="host_confirmation_declined",
             channel="app",
+            ceremony_id=ceremony_id,
         )
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert (doc.audit or [])[-1]["reason"] == "host_confirmation_declined"
+
+    def test_late_decline_never_lands_in_a_newer_ceremony(self):
+        doc_id = self._open_awaiting()
+        before = repo.load_document(doc_id, "u1")
+        with pytest.raises(repo.PdfCeremonyReplacedError):
+            ceremony.record_declined_confirmation(
+                doc_id=doc_id,
+                user_id="u1",
+                reason="host_confirmation_declined",
+                channel="app",
+                ceremony_id="an-earlier-ceremony",
+            )
+        assert repo.load_document(doc_id, "u1").audit == before.audit
 
     def test_dev_cert_is_cached(self):
         first = signing.sealing_cert_paths()

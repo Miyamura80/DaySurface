@@ -254,13 +254,21 @@ def sign_step(
 
 
 def record_declined_confirmation(
-    *, doc_id: str, user_id: str, reason: str, channel: str
+    *, doc_id: str, user_id: str, reason: str, channel: str, ceremony_id: str
 ) -> PdfDocument:
-    """Note a declined host confirmation; the ceremony stays open for a retry."""
+    """Note a declined host confirmation; the ceremony stays open for a retry.
+
+    Tied to ``ceremony_id``: a dialog answered late, after its ceremony was
+    cancelled or replaced, is refused instead of landing in the new one.
+    """
     return update_document(
         doc_id,
         user_id,
         audit_event={"event": "sign_aborted", "reason": reason, "channel": channel},
+        ceremony=CeremonyUpdate(
+            expect_ceremony_id=ceremony_id,
+            expect_status=PdfDocStatus.AWAITING_SIGNATURE,
+        ),
     )
 
 

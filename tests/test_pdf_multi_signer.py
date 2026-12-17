@@ -113,7 +113,7 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         sigs, status = _seal_status(data)
         assert len(sigs) == 1
         assert sigs[0].field_name == "director_signature"
-        assert status.intact and status.valid
+        assert status.intact and status.valid and status.trusted
         # Session audit trail records both steps.
         events = [e["event"] for e in doc.audit or []]
         assert events[-2:] == ["signer_signed", "signed"]

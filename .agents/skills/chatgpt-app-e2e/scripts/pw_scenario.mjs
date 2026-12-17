@@ -225,11 +225,23 @@ const satisfied = (got, interact) =>
 // the leg's own expected text. Throws if any of that fails, so the main leg
 // never runs on a screen the earlier step didn't produce.
 async function runBeforeLeg(frame, leg, idx, win, snap) {
-  const rec = { leg: idx, inputs: null, clicked: false, matched: [], missing: leg.expect_dom_contains || [] };
+  const rec = { leg: idx, inputs: null, before_click: null, reapplied: false, clicked: false,
+    matched: [], missing: leg.expect_dom_contains || [] };
   result.before_legs.push(rec);
   frame = await liveFrame(frame);
   if (leg.fill || leg.check) rec.inputs = (await applyInputs(frame, leg)).values;
   frame = await liveFrame(frame);
+  if (leg.fill || leg.check) {
+    // Same order as the main leg: observe, then repair, then click - an
+    // iframe remount between apply and click would leave the button gated.
+    rec.before_click = await readInputs(frame, leg);
+    rec.reapplied = !satisfied(rec.before_click, leg);
+    if (rec.reapplied) {
+      log(`before leg ${idx}: inputs lost before click; re-applying`);
+      await applyInputs(frame, leg);
+      frame = await liveFrame(frame);
+    }
+  }
   const btn = leg.click.selector
     ? frame.locator(leg.click.selector).first()
     : frame.getByText(leg.click.text, { exact: false }).first();
@@ -247,7 +259,9 @@ async function runBeforeLeg(frame, leg, idx, win, snap) {
   log(`before leg ${idx}: clicked=${rec.clicked} matched [${rec.matched}] missing [${rec.missing}]`);
   if (!rec.clicked || rec.missing.length) throw new Error(`before leg ${idx} did not re-render`);
   // Evidence for the screen this leg produced, e.g. the witness's turn.
-  if (shot) await snap(shot.replace(/\.png$/, `_leg${idx}.png`)).catch(() => {});
+  // Shoot the window that owns the CURRENT frame: a host that swapped the
+  // iframe may have moved it, and the screen this leg produced is in there.
+  if (shot) await snap(shot.replace(/\.png$/, `_leg${idx}.png`), frame).catch(() => {});
   return frame;
 }
 
@@ -428,7 +442,7 @@ try {
     // re-render is proof of a genuine user-initiated round-trip - unfakeable here.
     if (result.rendered && interact) {
       try {
-        for (const [i, leg] of beforeLegs.entries()) frame = await runBeforeLeg(frame, leg, i, win, (p) => ownWin().screenshot({ path: p }));
+        for (const [i, leg] of beforeLegs.entries()) frame = await runBeforeLeg(frame, leg, i, win, (p, f) => (allPages().find((w) => w.frames().includes(f)) || ownWin()).screenshot({ path: p }));
         if (result.inputs) {
           frame = await liveFrame(frame);
           const applied = await applyInputs(frame, interact);

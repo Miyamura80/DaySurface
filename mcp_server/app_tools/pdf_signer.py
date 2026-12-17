@@ -41,6 +41,7 @@ from models.pdf_signing import (
     WitnessInput,
 )
 from services.pdf.ceremony import (
+    PdfSignerStepError,
     cancel_ceremony,
     plan_of,
     record_declined_confirmation,
@@ -130,10 +131,19 @@ async def sign(
     # validate_ceremony is the single shared predicate; sign_step
     # re-runs it on a fresh row after the (arbitrarily long) confirmation.
     doc = load_document(doc_id, uid)
-    name = validate_ceremony(doc, typed_name, consent)
-    if doc.ceremony_id != ceremony_id:
-        # Before the host dialog: a stale view must not even ask.
+    if doc.status == PdfDocStatus.AWAITING_SIGNATURE and doc.ceremony_id != ceremony_id:
+        # First: a stale view must not ask, nor write to the new ceremony.
+        # (Not awaiting at all: validate_ceremony's state error says so.)
         raise PdfCeremonyReplacedError(doc_id)
+    name = validate_ceremony(doc, typed_name, consent)
+    current = plan_of(doc).current(doc.signers_completed)
+    if current is not None and signer_index != current:
+        # Before the host dialog, which names the signer: a view that has
+        # not caught up must not ask with the wrong person's name.
+        raise PdfSignerStepError(
+            f"Signer {signer_index + 1} is not the current signer (signer "
+            f"{current + 1} signs next). Reload the signing view."
+        )
     confirmed = False
     # Declared-capability + back-channel gate, never attempt-when-unknown:
     # on 2026-07-28 (no server-initiated requests) and under stateless legacy
@@ -176,6 +186,7 @@ async def sign(
                 user_id=uid,
                 reason="host_confirmation_declined",
                 channel="app",
+                ceremony_id=ceremony_id,
             )
             return PdfSignResult(
                 doc_id=doc_id,

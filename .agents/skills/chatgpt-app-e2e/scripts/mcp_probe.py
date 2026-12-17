@@ -249,7 +249,15 @@ def assert_scenario(scenario_path: str) -> int:
     # a user could, which is worth knowing when the run is written up. Printing
     # them only on failure hides exactly the runs worth looking at. See issue #28.
     inputs = pw.get("inputs") or {}
-    degraded = inputs.get("via") == "native-setter" or inputs.get("reapplied")
+    # A before-leg's repair counts too: it is the same harder-than-a-user drive.
+    legs_reapplied = [
+        leg.get("leg") for leg in pw.get("before_legs") or [] if leg.get("reapplied")
+    ]
+    degraded = (
+        inputs.get("via") == "native-setter"
+        or inputs.get("reapplied")
+        or legs_reapplied
+    )
     print(
         f"scenario {name}: tool_calls={[c.get('tool') for c in calls]} result_returned={got_result} "
         f"app_rendered={pw.get('rendered')} matched={pw.get('matched')} "
@@ -260,7 +268,8 @@ def assert_scenario(scenario_path: str) -> int:
     if degraded and not fails:
         print(
             "  DEGRADED: the inputs needed harness repair "
-            f"(via={inputs.get('via')} reapplied={inputs.get('reapplied')}) - a real user "
+            f"(via={inputs.get('via')} reapplied={inputs.get('reapplied')} "
+            f"before_legs_reapplied={legs_reapplied}) - a real user "
             "may not be able to drive this control; report this alongside the PASS"
         )
     if fails:

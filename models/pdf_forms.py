@@ -117,13 +117,16 @@ class GmailDraftDestination(BaseModel):
     replace_original: bool = Field(
         default=False,
         description=(
-            "Remove the draft's copies of the original PDF (same filename as "
-            "the opened document) in the same update that attaches this one, "
-            "so the draft carries only the signed/filled file"
+            "Remove the draft's attachments whose filename equals the opened "
+            "document's, in the same update that attaches this one. Matching "
+            "is by filename only: if none matches, the new file is added "
+            "alongside the existing ones and the result carries a warning"
         ),
     )
     filename: str | None = Field(
         default=None,
+        min_length=1,
+        max_length=255,
         description=(
             "Attachment filename. Defaults to '{original-stem}-signed.pdf' for "
             "signed documents, '{original-stem}-filled.pdf' otherwise."
@@ -143,7 +146,7 @@ class DownloadDestination(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["download"] = "download"
-    filename: str | None = None
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 PdfDestination = Annotated[
@@ -425,6 +428,7 @@ class PdfExportResult(BaseModel):
         description="Filenames removed from the draft (replace_original)",
     )
     download: PdfDownload | None = Field(
-        default=None, description="The link or bytes (download destinations only)"
+        default=None,
+        description="The expiring download link (download destinations only)",
     )
     warnings: list[str] = Field(default_factory=list)

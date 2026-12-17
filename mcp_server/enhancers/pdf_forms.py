@@ -18,6 +18,7 @@ Part of the PDF core (isolation seam): no Gmail imports.
 """
 
 import asyncio
+import contextlib
 from typing import Literal
 
 from loguru import logger as log
@@ -142,15 +143,6 @@ class _Ceremony:
         self.user_id = tool.input.user_id
         self.ceremony_id = ceremony_id
 
-    @classmethod
-    async def start(
-        cls, tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult]
-    ) -> "_Ceremony":
-        doc = await asyncio.to_thread(
-            load_document_meta, tool.input.doc_id, tool.input.user_id
-        )
-        return cls(tool, doc.ceremony_id)
-
     def result(self, status: _ResultStatus, guidance: str) -> PdfRequestSignatureResult:
         return PdfRequestSignatureResult(
             doc_id=self.doc_id, status=status, guidance=guidance
@@ -232,6 +224,15 @@ class _Ceremony:
     async def _sign_current(self) -> PdfRequestSignatureResult | None:
         """Run the current signer's step; a result ends the ceremony."""
         doc = await asyncio.to_thread(load_document_meta, self.doc_id, self.user_id)
+        if doc.status != PdfDocStatus.SIGNED and (
+            doc.status != PdfDocStatus.AWAITING_SIGNATURE
+            or doc.ceremony_id != self.ceremony_id
+        ):
+            # Cancelled or replaced since this call opened it: prompt nobody.
+            # _end's rollback is refused (not ours) and it reports the truth.
+            return await self._end(
+                "elicitation_stale", "signing_declined", wording.REOPENED_ELSEWHERE
+            )
         plan = plan_of(doc)
         index = plan.current(doc.signers_completed)
         if index is None:  # finished by another channel meanwhile
@@ -286,9 +287,14 @@ class _Ceremony:
                 if done is not None:
                     return done
         except asyncio.CancelledError:
-            # Synchronous on purpose: awaiting here could be cancelled again.
+            # The DB work runs on a thread so the loop keeps serving; the
+            # shield lets it finish even if this task is cancelled again.
             # _rollback never raises, so the cancellation propagates intact.
-            self._rollback("elicitation_cancelled")
+            cleanup = asyncio.ensure_future(
+                asyncio.to_thread(self._rollback, "elicitation_cancelled")
+            )
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
             raise
         except _HostElicitationError:
             return await self._end(
@@ -340,4 +346,6 @@ async def pdf_request_signature_enhanced(
     if tool.can_show_app:
         tool.send_app(SIGNER_APP_URI)
         return result
-    return await (await _Ceremony.start(tool)).run()
+    # Bound to the ceremony this call opened or observed, never to whatever
+    # is current by the time the prompts run: a newer request is not ours.
+    return await _Ceremony(tool, result.ceremony_id).run()

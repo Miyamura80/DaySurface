@@ -18,7 +18,7 @@ from models.pdf_sessions import (
 )
 from services import service
 from services.pdf.ceremony import plan_of, wording
-from services.pdf.repo import list_documents
+from services.pdf.repo import list_documents, sweep_expired_documents
 
 
 def _describe_source(ref: dict[str, Any] | None) -> str | None:
@@ -68,6 +68,8 @@ def _last_export(doc: PdfDocument) -> str | None:
     output_model=PdfListSessionsResult,
 )
 def pdf_list_sessions(input: PdfListSessionsInput) -> PdfListSessionsResult:
+    # Same retention hook as pdf_open: expired sessions are gone, not listed.
+    sweep_expired_documents()
     docs = list_documents(input.user_id, limit=input.limit, status=input.status)
     out: list[PdfSessionSummary] = []
     for doc in docs:

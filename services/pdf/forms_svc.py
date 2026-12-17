@@ -25,6 +25,8 @@ from models.pdf_forms import (
     PdfExportResult,
     PdfOpenInput,
     PdfOpenResult,
+    PdfSource,
+    UrlSource,
 )
 from models.pdf_signing import (
     CeremonyPlan,
@@ -37,6 +39,7 @@ from services.pdf.ceremony import (
     guidance,
     open_ceremony,
     plan_of,
+    wording,
 )
 from services.pdf.edit_engine import apply_ops
 from services.pdf.inspection import inspect_pdf
@@ -51,6 +54,7 @@ from services.pdf.repo import (
     sweep_expired_documents,
     update_document,
 )
+from services.pdf.sources import redacted_url
 
 
 class PdfEditSignedSourceError(ModelFacingError):
@@ -104,6 +108,18 @@ def _document_warnings(inspection) -> list[str]:
     return warnings
 
 
+def _source_locator(source: PdfSource) -> dict:
+    """What pdf_list_sessions shows as the source; never a secret.
+
+    An upload's bytes are already the session's bytes, and a URL's query
+    string (a presigned token, say) has no use once the bytes are stored.
+    """
+    ref = source.model_dump(exclude={"data_base64"})
+    if isinstance(source, UrlSource):
+        ref["url"] = redacted_url(source.url)
+    return ref
+
+
 @service(
     name="pdf_open",
     description=(
@@ -137,8 +153,7 @@ def pdf_open(input: PdfOpenInput) -> PdfOpenResult:
         filename=resolved.filename,
         data=resolved.data,
         page_count=inspection.page_count,
-        # Locator only: an upload's bytes are already the session's bytes.
-        source_ref=input.source.model_dump(exclude={"data_base64"}),
+        source_ref=_source_locator(input.source),
     )
     return PdfOpenResult(
         doc_id=doc.doc_id,
@@ -218,21 +233,58 @@ def pdf_edit(input: PdfEditInput) -> PdfEditResult:
     )
 
 
-def _awaiting_result(doc_id: str, plan: CeremonyPlan, completed: int, text: str):
+def _awaiting_result(
+    doc_id: str, plan: CeremonyPlan, completed: int, text: str, ceremony_id: str | None
+) -> PdfRequestSignatureResult:
     return PdfRequestSignatureResult(
         doc_id=doc_id,
         status="awaiting_user_signature",
         guidance=text,
         signers=plan.progress(completed),
+        ceremony_id=ceremony_id,
+    )
+
+
+def _signature_warning(names: list[str]) -> str:
+    """The disclosure owed before signing over third-party signatures."""
+    if not names:
+        return ""
+    return (
+        f" IMPORTANT: this document already carries digital signature(s) "
+        f"({', '.join(names)}) which the new signature will cryptographically "
+        "invalidate - make sure the user knows before they sign."
     )
 
 
 def _still_awaiting(doc_id: str, user_id: str) -> PdfRequestSignatureResult:
-    """Re-emit the recorded ceremony's state (idempotent re-request)."""
+    """Re-emit the recorded ceremony's state (idempotent re-request).
+
+    Reloaded, so a request that lost a race reports what is true now: a
+    ceremony another channel finished is signed, one cancelled meanwhile is
+    not reopened from a stale view.
+    """
     doc = load_document(doc_id, user_id)
+    if doc.status == PdfDocStatus.SIGNED:
+        plan = plan_of(doc)
+        return PdfRequestSignatureResult(
+            doc_id=doc_id,
+            status="signed",
+            guidance=wording.sealed(plan),
+            signers=plan.progress(plan.count),
+        )
+    if doc.status != PdfDocStatus.AWAITING_SIGNATURE:
+        raise PdfSignatureRequestError(
+            f"Document {doc_id!r} changed while signing was being requested "
+            "(the ceremony was cancelled). Call pdf_request_signature again."
+        )
     plan = plan_of(doc)
     completed = doc.signers_completed
-    return _awaiting_result(doc_id, plan, completed, guidance(plan, completed))
+    # Re-emitted guidance owes the same disclosure as the first request.
+    names = (
+        inspect_pdf(doc.presign_bytes).existing_signatures if doc.presign_bytes else []
+    )
+    text = guidance(plan, completed) + _signature_warning(names)
+    return _awaiting_result(doc_id, plan, completed, text, doc.ceremony_id)
 
 
 @service(
@@ -269,16 +321,10 @@ def pdf_request_signature(
         # current signer).
         return _still_awaiting(input.doc_id, input.user_id)
     inspection, plan = open_ceremony(input, doc.current_bytes)
-    text = guidance(plan, 0)
-    if inspection.existing_signatures:
-        # A pypdf rewrite at signing time invalidates third-party signatures;
-        # the user must hear that BEFORE they sign, not discover it after.
-        names = ", ".join(inspection.existing_signatures)
-        text += (
-            f" IMPORTANT: this document already carries digital signature(s) "
-            f"({names}) which the new signature will cryptographically "
-            "invalidate - make sure the user knows before they sign."
-        )
+    # A pypdf rewrite at signing time invalidates third-party signatures;
+    # the user must hear that BEFORE they sign, not discover it after.
+    text = guidance(plan, 0) + _signature_warning(inspection.existing_signatures)
+    ceremony_id = uuid.uuid4().hex
     first = plan.entries[0].placement
     try:
         update_document(
@@ -298,7 +344,7 @@ def pdf_request_signature(
                 signers=plan.dump(),
                 signers_completed=0,
                 presign_bytes=doc.current_bytes,
-                ceremony_id=uuid.uuid4().hex,
+                ceremony_id=ceremony_id,
             ),
             # The plan was validated (and the rollback copy taken) from these
             # bytes: an edit that committed meanwhile fails the lock instead
@@ -314,7 +360,7 @@ def pdf_request_signature(
         # lock makes the transition atomic). Its plan stands; behave
         # exactly like the idempotent re-request branch above.
         return _still_awaiting(input.doc_id, input.user_id)
-    return _awaiting_result(input.doc_id, plan, 0, text)
+    return _awaiting_result(input.doc_id, plan, 0, text, ceremony_id)
 
 
 class PdfExportStateError(ModelFacingError):
@@ -327,10 +373,14 @@ class PdfExportStateError(ModelFacingError):
         )
 
 
+_MAX_FILENAME = 255  # what pdf_open and Gmail attachments accept
+
+
 def _default_export_filename(original: str, signed: bool) -> str:
-    stem = PurePosixPath(original).stem or "document"
-    suffix = "signed" if signed else "filled"
-    return f"{stem}-{suffix}.pdf"
+    suffix = "-signed.pdf" if signed else "-filled.pdf"
+    # A source name already near the limit must still export.
+    stem = (PurePosixPath(original).stem or "document")[: _MAX_FILENAME - len(suffix)]
+    return f"{stem}{suffix}"
 
 
 @service(
@@ -339,8 +389,9 @@ def _default_export_filename(original: str, signed: bool) -> str:
         "Deliver a PDF document session. destination {type:'gmail_draft', "
         "draft_id, replace_original?} attaches it to a Gmail draft "
         "server-side (bytes never enter this conversation); "
-        "replace_original=true removes the draft's copy of the original file "
-        "so only the new one remains. {type:'download'} returns a "
+        "replace_original=true also removes the draft's attachments named "
+        "like the opened file (filename match only; if none matches, the new "
+        "file is added alongside and the result carries a warning). {type:'download'} returns a "
         "short-lived signed link (the bytes never enter this conversation). "
         "Default filename is '{original-stem}-signed.pdf' for signed "
         "documents, '{original-stem}-filled.pdf' otherwise; override with "

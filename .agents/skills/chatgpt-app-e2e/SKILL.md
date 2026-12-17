@@ -233,7 +233,10 @@ For a flow with several screens, `interact.before` is a list of earlier legs, ru
 in order before the main one. Each has its own `fill` / `check` / `click` and must
 re-render its own `expect_dom_contains` before the next leg starts; the screen it
 produced is saved as `shot_<name>_leg<N>.png`, and `before_legs` in
-`pw_result_<name>.json` records what each matched. `pdf_sign_witness` uses one
+`pw_result_<name>.json` records what each matched. Each leg re-reads its inputs
+just before its click and re-applies them if a remount dropped them
+(`before_click` / `reapplied` per leg, reported as DEGRADED like the main
+leg's). `pdf_sign_witness` uses one
 leg for the director, then the main leg is the witness on the same screen.
 
 The iframe's `callServerTool` goes **app → host → `/mcp` directly, bypassing the

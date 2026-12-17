@@ -378,6 +378,10 @@ class PdfRequestSignatureResult(BaseModel):
         description="What happens next; relay this to the user verbatim"
     )
     signers: list[SignerProgress] = Field(default_factory=list)
+    ceremony_id: str | None = Field(
+        default=None,
+        description="ID of the signing request this result describes, if one is open",
+    )
 
 
 # ---------------------------------------------------------------------------

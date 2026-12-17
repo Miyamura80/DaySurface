@@ -89,6 +89,15 @@ export const styles: Record<string, React.CSSProperties> = {
     padding: "8px 10px",
     fontSize: 13,
   },
+  // Destructive confirmations: amber, never the green of a success notice.
+  warningBanner: {
+    background: "#fffbeb",
+    border: "1px solid #fcd34d",
+    color: "#92400e",
+    borderRadius: 6,
+    padding: "8px 10px",
+    fontSize: 13,
+  },
   highlightLabel: {
     position: "absolute",
     top: -20,

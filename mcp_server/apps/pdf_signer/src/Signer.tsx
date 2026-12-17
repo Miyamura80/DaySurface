@@ -19,6 +19,7 @@ import {
   type RenderedPage,
   type SignerDocument,
   listNames,
+  cssBox,
   signedNames,
 } from "./document";
 import { styles } from "./styles";
@@ -319,10 +320,7 @@ export function Signer({
                   style={{
                     ...styles.highlight,
                     ...(h.active ? {} : styles.highlightPending),
-                    left: h.rect[0] * p.scale,
-                    top: (p.pdfHeight - h.rect[3]) * p.scale,
-                    width: (h.rect[2] - h.rect[0]) * p.scale,
-                    height: (h.rect[3] - h.rect[1]) * p.scale,
+                    ...cssBox(p, h.rect),
                   }}
                 >
                   <span style={styles.highlightLabel}>{h.label}</span>
@@ -396,7 +394,7 @@ export function Signer({
             </span>
           </label>
           {confirmingCancel && (
-            <div role="alert" style={styles.noticeBanner}>
+            <div role="alert" style={styles.warningBanner}>
               Cancel the whole signing? {signedCount} signature
               {signedCount === 1 ? "" : "s"} already given here will be discarded.
             </div>

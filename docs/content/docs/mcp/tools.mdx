@@ -69,7 +69,7 @@ See [PDF Forms](/docs/mcp/pdf-forms) for the full workflow.
 
 | Tool | Description |
 |------|-------------|
-| `pdf_open` | Open a PDF (Gmail attachment, public https URL, or upload) into a server-side editing session and return its fields, a `doc_id`, and page images. |
+| `pdf_open` | Open a PDF (Gmail attachment, public https URL, or upload) into a server-side editing session and return its fields, a `doc_id` and, if `render_pages` asks for them, page images. |
 | `pdf_edit` | Apply a batch of edits to an open session (fill fields, place text, add empty fields to flat PDFs). |
 | `pdf_request_signature` **UI** | Lock the document and hand it to one signer, or to several in order (for example a director, then a witness). |
 | `pdf_export` | Deliver the finished document: attach it to a Gmail draft (optionally replacing the original) or return a download link. |

@@ -51,7 +51,7 @@ from services.pdf.overlay import (
     escape_pdf_text,
     unencodable_pdf_text,
 )
-from services.pdf.repo import update_document
+from services.pdf.repo import CeremonyUpdate, update_document
 
 SEAL_FIELD_NAME = "MyMCP-Seal"
 _AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
@@ -146,6 +146,8 @@ def _audit_rejection(doc: PdfDocument, reason: str) -> None:
         doc.user_id,
         audit_event={"event": "sign_rejected", "reason": reason},
         audit_only_if_status=PdfDocStatus.AWAITING_SIGNATURE,
+        # Never into a newer ceremony that replaced the one this was about.
+        ceremony=CeremonyUpdate(expect_ceremony_id=doc.ceremony_id),
     )
 
 

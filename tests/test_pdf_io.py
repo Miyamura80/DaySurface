@@ -187,7 +187,9 @@ class TestUrlSource(TestTemplate):
         with sources._http_client(time.monotonic() + 5) as client:
             assert client.trust_env is False
 
-    def test_slow_server_hits_the_deadline(self):
+    def test_a_timeout_becomes_a_source_error(self):
+        # Mapping only; the real stalling-server deadline is exercised in
+        # tests/test_ssrf_fetch_deadline.py::TestPdfUrlSourceDeadline.
         def handler(request):
             raise httpx.ReadTimeout("deadline", request=request)
 

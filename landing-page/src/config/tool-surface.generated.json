@@ -105,7 +105,7 @@
   },
   {
     "name": "pdf_export",
-    "description": "Deliver a PDF document session. destination {type:'gmail_draft', draft_id, replace_original?} attaches it to a Gmail draft server-side (bytes never enter this conversation); replace_original=true removes the draft's copy of the original file so only the new one remains. {type:'download'} returns a short-lived signed link (the bytes never enter this conversation). Default filename is '{original-stem}-signed.pdf' for signed documents, '{original-stem}-filled.pdf' otherwise; override with destination.filename. Rejected while a signing ceremony is in progress."
+    "description": "Deliver a PDF document session. destination {type:'gmail_draft', draft_id, replace_original?} attaches it to a Gmail draft server-side (bytes never enter this conversation); replace_original=true also removes the draft's attachments named like the opened file (filename match only; if none matches, the new file is added alongside and the result carries a warning). {type:'download'} returns a short-lived signed link (the bytes never enter this conversation). Default filename is '{original-stem}-signed.pdf' for signed documents, '{original-stem}-filled.pdf' otherwise; override with destination.filename. Rejected while a signing ceremony is in progress."
   },
   {
     "name": "pdf_list_sessions",
