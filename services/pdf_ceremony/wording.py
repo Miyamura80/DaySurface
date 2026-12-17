@@ -63,6 +63,14 @@ def elicitation_prompt(plan: CeremonyPlan, index: int, filename: str) -> str:
     return head
 
 
+def retry_prompt(prompt: str, error: str, attempts_left: int) -> str:
+    """The same step's prompt again, after its last answer was rejected."""
+    return (
+        f"That was not accepted: {error} Please try again "
+        f"({attempts_left} attempt(s) left). {prompt}"
+    )
+
+
 def confirm_prompt(
     plan: CeremonyPlan, index: int | None, filename: str, name: str
 ) -> str:

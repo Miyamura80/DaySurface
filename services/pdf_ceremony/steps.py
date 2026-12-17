@@ -18,7 +18,9 @@ The status stays ``awaiting_signature`` between steps, so pdf_edit and
 pdf_export stay locked out for the whole ceremony. Only the last step
 applies the PAdES seal and moves the document to ``signed`` - one lock.
 Cancelling or declining part-way reverts to the bytes captured when the
-ceremony started, discarding partial signatures.
+ceremony started, discarding partial signatures. Every write is tied to the
+ceremony id it read, so nothing from a cancelled ceremony lands on a newer
+one.
 """
 
 from __future__ import annotations
@@ -38,7 +40,13 @@ from models.pdf_signing import (
     witness_statement,
 )
 from services.pdf_ceremony.plan import ADDRESS_MAX_LINES, PdfSignerStepError, plan_of
-from services.pdf_documents_repo import CeremonyUpdate, load_document, update_document
+from services.pdf_documents_repo import (
+    CeremonyUpdate,
+    PdfCeremonyReplacedError,
+    PdfCeremonyStepConflictError,
+    load_document,
+    update_document,
+)
 from services.pdf_edit_engine import apply_ops
 from services.pdf_overlay import unencodable_pdf_text
 from services.pdf_signing import (
@@ -125,7 +133,7 @@ def _meta_lines(
     who, when = audit.typed_name, audit.signed_at_utc
     lines = [
         f"Signed by {who} on {when}"
-        if plan.legacy_format
+        if plan.legacy
         else f"Signed by {who} ({entry.label}) on {when}"
     ]
     if audit.attests_name:
@@ -138,7 +146,7 @@ def _meta_lines(
 def _info_audit(plan: CeremonyPlan, upto: int) -> dict:
     """Embedded audit: the legacy dict for a legacy plan, a list record otherwise."""
     audits = [e.signed.record() for e in plan.entries[: upto + 1] if e.signed]
-    if plan.legacy_format:
+    if plan.legacy:
         return audits[0]
     return {"ceremony": "multi_party", "signer_count": plan.count, "signers": audits}
 
@@ -188,7 +196,7 @@ def sign_step(
     elif witness is not None and witness.address.strip():
         raise PdfSignerStepError("Only a witness step takes an address.")
 
-    tagged = not plan.legacy_format
+    tagged = not plan.legacy
     audit = SignerAudit(
         typed_name=name,
         signed_at_utc=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
@@ -236,43 +244,91 @@ def sign_step(
             signers=plan.dump(),
             signers_completed=index + 1,
             expect_signers_completed=index,
+            expect_ceremony_id=doc.ceremony_id,
             expect_status=PdfDocStatus.AWAITING_SIGNATURE,
         ),
     )
     return updated, audit
 
 
-def abort_signing(
-    *, doc_id: str, user_id: str, reason: str, channel: str, back_to_open: bool
+def record_declined_confirmation(
+    *, doc_id: str, user_id: str, reason: str, channel: str
 ) -> PdfDocument:
-    """Record a failed/cancelled ceremony attempt in the audit trail.
-
-    ``back_to_open=True`` is the cancel path: the document returns to
-    ``open`` and - if some signers already signed - to the bytes captured
-    when the ceremony began, so no half-signed document can be edited or
-    exported. ``False`` keeps it awaiting (a declined confirmation dialog -
-    the signer may retry from the signing UI).
-    """
-    if not back_to_open:
-        return update_document(
-            doc_id,
-            user_id,
-            audit_event={"event": "sign_aborted", "reason": reason, "channel": channel},
-        )
-    doc = load_document(doc_id, user_id)
-    completed = doc.signers_completed
-    revert = completed > 0 and doc.presign_bytes is not None
-    plan = plan_of(doc).reset().dump() if doc.signers else None
+    """Note a declined host confirmation; the ceremony stays open for a retry."""
     return update_document(
         doc_id,
         user_id,
-        data=doc.presign_bytes if revert else None,
-        new_status=PdfDocStatus.OPEN,
-        audit_event={
-            "event": "sign_aborted",
-            "reason": reason,
-            "channel": channel,
-            "discarded_signatures": completed if revert else 0,
-        },
-        ceremony=CeremonyUpdate(signers=plan, signers_completed=0, presign_bytes=None),
+        audit_event={"event": "sign_aborted", "reason": reason, "channel": channel},
+    )
+
+
+_CANCEL_ATTEMPTS = 3
+
+
+def cancel_ceremony(
+    *,
+    doc_id: str,
+    user_id: str,
+    reason: str,
+    channel: str,
+    expect_signed: int | None = None,
+    expect_ceremony: str | None = None,
+) -> PdfDocument:
+    """End the ceremony: back to ``open`` with the bytes it started from.
+
+    The pre-ceremony bytes are always restored (they equal the current bytes
+    when nobody has signed), so a signature that lands while the cancel is in
+    flight is discarded with the rest rather than left on an editable
+    document. The write is tied to the ceremony and step count it read.
+
+    ``expect_signed`` is what the canceller was shown (the signing app's
+    signature count). If more signatures exist by now, the cancel is refused
+    so the user can see them before discarding. Without it (the server's own
+    rollbacks), a step landing mid-cancel just makes the cancel re-read and
+    try again. ``expect_ceremony`` (a server rollback's own ceremony id)
+    refuses to cancel a newer ceremony that replaced it.
+    """
+    for _ in range(_CANCEL_ATTEMPTS):
+        doc = load_document(doc_id, user_id)
+        if expect_ceremony is not None and doc.ceremony_id != expect_ceremony:
+            raise PdfCeremonyReplacedError(doc_id)
+        if doc.status != PdfDocStatus.AWAITING_SIGNATURE:
+            raise PdfSignerStepError(
+                f"Document {doc_id!r} is {doc.status}, not awaiting signatures, "
+                "so there is no signing ceremony to cancel."
+            )
+        completed = doc.signers_completed
+        if expect_signed is not None and completed != expect_signed:
+            raise PdfSignerStepError(
+                f"{completed} signature(s) now exist on this document, not "
+                f"{expect_signed}. Reload the signing UI before cancelling."
+            )
+        plan = plan_of(doc).reset().dump() if doc.signers else None
+        try:
+            return update_document(
+                doc_id,
+                user_id,
+                data=doc.presign_bytes,
+                new_status=PdfDocStatus.OPEN,
+                audit_event={
+                    "event": "sign_aborted",
+                    "reason": reason,
+                    "channel": channel,
+                    "discarded_signatures": completed,
+                },
+                ceremony=CeremonyUpdate(
+                    signers=plan,
+                    signers_completed=0,
+                    presign_bytes=None,
+                    ceremony_id=None,
+                    expect_ceremony_id=doc.ceremony_id,
+                    expect_signers_completed=completed,
+                    expect_status=PdfDocStatus.AWAITING_SIGNATURE,
+                ),
+            )
+        except PdfCeremonyStepConflictError:
+            if expect_signed is not None:
+                raise
+    raise PdfSignerStepError(
+        "Signing steps kept landing while cancelling; try cancelling again."
     )

@@ -34,11 +34,11 @@ a signature.
               └───────────────────────────────────────────┘ └─────────────┘
 ```
 
-The PDF bytes never enter the model's context by default: all state lives
-server-side in a document session keyed by `doc_id`, the iframe fetches bytes
-through app-only tools, and export attaches server-to-server or returns a
-signed download link. (`upload` sources and `download` with `mode: "bytes"`
-carry base64 through the caller - meant for CLI/API use.) Page renders
+The PDF bytes never enter a tool result: all state lives server-side in a
+document session keyed by `doc_id`, the iframe fetches bytes through app-only
+tools, and export attaches server-to-server or returns a signed download
+link. (`upload` sources carry base64 in from the caller - meant for CLI/API
+use.) Page renders
 (`render_pages`) travel as PNG images so vision-capable hosts can verify
 placement visually.
 
@@ -131,8 +131,7 @@ must be physically present, although the signature itself may be electronic.
 | `pdf_export` destination | |
 |---|---|
 | `{type: "gmail_draft", draft_id, replace_original?}` | Attach to a draft; `replace_original: true` then removes the draft's copies of the original file (matched by filename) in the same update that adds the new one |
-| `{type: "download", mode: "url"}` | `download.url`: a signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes` (until `download.expires_at_utc`), bound to the exact exported bytes |
-| `{type: "download", mode: "bytes"}` | `download.data_base64` in the result |
+| `{type: "download"}` | `download.url`: a signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes` (until `download.expires_at_utc`), bound to the exact exported bytes |
 
 On flat PDFs, `pdf_edit` can create empty fields first -
 `{op: "add_field", kind: "signature" | "text" | "date", name, page, x, y,

@@ -11,12 +11,12 @@ import base64
 import datetime as dt
 import socket
 import time
-from typing import Literal
 from unittest.mock import patch
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from api_server.routes import pdf_download as route
 from models.gmail import GmailDraftAttachment, GmailDraftAttachmentsResult
@@ -184,29 +184,28 @@ class TestUrlSource(TestTemplate):
 
 
 class TestDownloadDestination(PdfSigningTestBase):
-    def _export(self, doc_id: str, mode: Literal["url", "bytes"] = "url"):
+    def _export(self, doc_id: str):
         return pdf_export(
             PdfExportInput(
-                user_id="u1",
-                doc_id=doc_id,
-                destination=DownloadDestination(mode=mode),
+                user_id="u1", doc_id=doc_id, destination=DownloadDestination()
             )
         )
 
-    def test_bytes_mode_returns_pdf(self):
+    def test_result_carries_a_link_never_bytes(self):
+        # FR-10: no PDF bytes in an LLM-visible result, whatever is asked.
+        with pytest.raises(ValidationError):
+            DownloadDestination.model_validate({"type": "download", "mode": "bytes"})
         opened = self._open(_PDF)
-        result = self._export(opened.doc_id, mode="bytes")
-        assert result.download is not None
-        assert base64.b64decode(result.download.data_base64 or "") == _PDF
-        assert result.download.url is None
+        result = self._export(opened.doc_id)
+        assert result.download is not None and result.download.url
+        assert "JVBERi" not in result.model_dump_json()
         assert result.draft_id is None and result.attachments == []
 
     def test_link_serves_pdf_until_document_changes(self):
         opened = self._open(make_acroform_pdf(), filename="nda.pdf")
         result = self._export(opened.doc_id)
         link = result.download
-        assert link is not None and link.url and link.data_base64 is None
-        assert link.expires_at_utc
+        assert link is not None and link.url and link.expires_at_utc
         token = link.url.rsplit("/", 1)[-1]
         client = TestClient(_app())
         response = client.get(f"/pdf/download/{token}")

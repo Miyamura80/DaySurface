@@ -333,6 +333,9 @@ describe("Director then witness ceremony", () => {
     await waitFor(() =>
       expect(screen.getByText(/signatures given here were discarded/)).toBeInTheDocument()
     );
-    expect(app.calls.filter((c) => c.name === "pdf_signer.cancel")).toHaveLength(1);
+    const cancels = app.calls.filter((c) => c.name === "pdf_signer.cancel");
+    expect(cancels).toHaveLength(1);
+    // The server refuses the cancel if more signatures exist than were shown.
+    expect(cancels[0].arguments.signed_count).toBe(1);
   });
 });

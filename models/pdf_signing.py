@@ -190,7 +190,7 @@ class SignerAudit(BaseModel):
     """One signer's audit record: stamped, embedded in the PDF, kept in the trail.
 
     Field order is the serialized order. A one-signer legacy ceremony (see
-    :attr:`CeremonyPlan.legacy_format`) leaves ``role``/``label``/
+    :attr:`CeremonyPlan.legacy`) leaves ``role``/``label``/
     ``signer_index`` unset, which keeps its record byte-for-byte the
     pre-multi-party format.
     """
@@ -244,9 +244,27 @@ class CeremonyPlan(BaseModel):
 
     entries: list[PlanEntry] = Field(min_length=1)
 
+    legacy: bool = Field(
+        default=False,
+        description=(
+            "Created by a placement-only request (or before multi-party "
+            "signing existed): the stamp and embedded audit keep the "
+            "pre-multi-party format - no label in the stamp, no role, label "
+            "or index in the audit record."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _legacy_is_one_plain_signer(self) -> CeremonyPlan:
+        if self.legacy and (self.count != 1 or self.entries[0].role != "signer"):
+            raise ValueError("a legacy plan is exactly one plain signer")
+        return self
+
     @classmethod
-    def from_specs(cls, specs: list[SignerSpec]) -> CeremonyPlan:
+    def from_request(cls, request: PdfRequestSignatureInput) -> CeremonyPlan:
+        """The plan a signature request asks for (validated separately)."""
         return cls(
+            legacy=request.signers is None,
             entries=[
                 PlanEntry(
                     role=spec.role,
@@ -254,17 +272,17 @@ class CeremonyPlan(BaseModel):
                     placement=spec.placement,
                     fields=spec.fields,
                 )
-                for spec in specs
-            ]
+                for spec in request.signer_plan()
+            ],
         )
 
     @classmethod
-    def load(cls, stored: list[dict]) -> CeremonyPlan:
-        return cls(entries=[PlanEntry.model_validate(e) for e in stored])
+    def load(cls, stored: dict) -> CeremonyPlan:
+        return cls.model_validate(stored)
 
-    def dump(self) -> list[dict]:
+    def dump(self) -> dict:
         """The JSON stored in the ``signers`` column."""
-        return [e.model_dump(mode="json", exclude_none=True) for e in self.entries]
+        return self.model_dump(mode="json", exclude_none=True)
 
     @property
     def count(self) -> int:
@@ -274,20 +292,6 @@ class CeremonyPlan(BaseModel):
     def is_single(self) -> bool:
         """One signer: no hand-over, the only step also seals."""
         return self.count == 1
-
-    @property
-    def legacy_format(self) -> bool:
-        """One plain signer (what a ``placement``-only request creates).
-
-        Its stamp and embedded audit keep the pre-multi-party format: no
-        label in the stamp, no role/label/index in the audit record.
-        """
-        only = self.entries[0]
-        return (
-            self.is_single
-            and only.role == "signer"
-            and only.label == DEFAULT_ROLE_LABELS["signer"]
-        )
 
     @property
     def has_witness(self) -> bool:
@@ -346,7 +350,8 @@ class CeremonyPlan(BaseModel):
     def reset(self) -> CeremonyPlan:
         """The same plan with every signature discarded (cancel path)."""
         return CeremonyPlan(
-            entries=[e.model_copy(update={"signed": None}) for e in self.entries]
+            legacy=self.legacy,
+            entries=[e.model_copy(update={"signed": None}) for e in self.entries],
         )
 
 

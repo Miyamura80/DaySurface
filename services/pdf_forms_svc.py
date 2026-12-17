@@ -14,6 +14,7 @@ Coordinates are PDF user space: origin bottom-left, points (1/72 inch).
 
 from __future__ import annotations
 
+import uuid
 from pathlib import PurePosixPath
 
 from models.pdf_forms import (
@@ -254,7 +255,7 @@ def pdf_request_signature(
         # (and, via the enhancer, re-open the signing surface at the
         # current signer).
         return _still_awaiting(input.doc_id, input.user_id)
-    inspection, plan = open_ceremony(input.signer_plan(), doc.current_bytes)
+    inspection, plan = open_ceremony(input, doc.current_bytes)
     text = guidance(plan, 0)
     if inspection.existing_signatures:
         # A pypdf rewrite at signing time invalidates third-party signatures;
@@ -284,6 +285,7 @@ def pdf_request_signature(
                 signers=plan.dump(),
                 signers_completed=0,
                 presign_bytes=doc.current_bytes,
+                ceremony_id=uuid.uuid4().hex,
             ),
         )
     except PdfInvalidTransitionError:
@@ -317,8 +319,8 @@ def _default_export_filename(original: str, signed: bool) -> str:
         "draft_id, replace_original?} attaches it to a Gmail draft "
         "server-side (bytes never enter this conversation); "
         "replace_original=true removes the draft's copy of the original file "
-        "so only the new one remains. {type:'download', mode:'url'|'bytes'} "
-        "returns a short-lived signed link (default) or base64 bytes. "
+        "so only the new one remains. {type:'download'} returns a "
+        "short-lived signed link (the bytes never enter this conversation). "
         "Default filename is '{original-stem}-signed.pdf' for signed "
         "documents, '{original-stem}-filled.pdf' otherwise; override with "
         "destination.filename. Rejected while a signing ceremony is in "

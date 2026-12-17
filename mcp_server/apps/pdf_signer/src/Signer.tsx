@@ -213,7 +213,8 @@ export function Signer({
     try {
       const raw = await mcpApp.callServerTool({
         name: "pdf_signer.cancel",
-        arguments: { doc_id: doc.doc_id },
+        // What the user was shown: the server refuses if more have signed since.
+        arguments: { doc_id: doc.doc_id, signed_count: signedCount },
       });
       // A resolved-but-error tool result (isError) must not show as
       // cancelled: only the server confirming status "open" reopens the doc.
@@ -223,6 +224,8 @@ export function Signer({
       }
       setPhase("cancelled");
     } catch (err) {
+      // Most likely someone signed meanwhile: show the current state.
+      await loadDocument(doc.doc_id);
       setError(`Could not cancel: ${err}`);
     }
   };

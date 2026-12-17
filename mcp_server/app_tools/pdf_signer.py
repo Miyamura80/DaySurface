@@ -41,8 +41,9 @@ from models.pdf_signing import (
     WitnessInput,
 )
 from services.pdf_ceremony import (
-    abort_signing,
+    cancel_ceremony,
     plan_of,
+    record_declined_confirmation,
     sign_step,
     stamp_rect_for,
     wording,
@@ -160,12 +161,11 @@ async def sign(
         )
         if result is not None and (accepted is None or not accepted.confirm):
             # Stays awaiting_signature: the user may retry from the app.
-            abort_signing(
+            record_declined_confirmation(
                 doc_id=doc_id,
                 user_id=uid,
                 reason="host_confirmation_declined",
                 channel="app",
-                back_to_open=False,
             )
             return PdfSignResult(
                 doc_id=doc_id,
@@ -222,17 +222,21 @@ def _confirmation_message(doc, name: str) -> str:
     description=(
         "Cancel the signing ceremony (called by the signing app); the "
         "document returns to 'open' and can be edited again. Signatures "
-        "already given in this ceremony are discarded."
+        "already given in this ceremony are discarded. signed_count is how "
+        "many signatures the app showed: if more exist by now, the cancel is "
+        "refused so they are seen before being discarded."
     ),
     meta=_APP_META,
 )
-def cancel(doc_id: str, user_id: str = "") -> PdfSignerCancelResult:
+def cancel(
+    doc_id: str, user_id: str = "", signed_count: int | None = None
+) -> PdfSignerCancelResult:
     uid = guard_user_id(user_id)
-    abort_signing(
+    cancel_ceremony(
         doc_id=doc_id,
         user_id=uid,
         reason="user_cancelled_in_app",
         channel="app",
-        back_to_open=True,
+        expect_signed=signed_count,
     )
     return PdfSignerCancelResult(doc_id=doc_id, status="open")

@@ -8,6 +8,7 @@ Revises: 019
 Create Date: 2026-12-16
 """
 
+import uuid
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -30,6 +31,9 @@ def upgrade() -> None:
     op.add_column(
         "pdf_documents", sa.Column("presign_bytes", sa.LargeBinary(), nullable=True)
     )
+    op.add_column(
+        "pdf_documents", sa.Column("ceremony_id", sa.String(64), nullable=True)
+    )
     _backfill_legacy_plans()
 
 
@@ -37,7 +41,7 @@ def _legacy_signed(audit: list | None) -> dict | None:
     """The audit record of a legacy row's completed signature, if any."""
     for event in reversed(audit or []):
         if isinstance(event, dict) and event.get("event") == "signed":
-            return {k: v for k, v in event.items() if k != "event"}
+            return {k: v for k, v in event.items() if k not in ("event", "at")}
     return None
 
 
@@ -50,6 +54,7 @@ def _backfill_legacy_plans() -> None:
         sa.column("audit", sa.JSON),
         sa.column("signers", sa.JSON),
         sa.column("signers_completed", sa.Integer),
+        sa.column("ceremony_id", sa.String),
     )
     conn = op.get_bind()
     rows = conn.execute(
@@ -66,13 +71,19 @@ def _backfill_legacy_plans() -> None:
             docs.update()
             .where(docs.c.doc_id == doc_id)
             .values(
-                signers=[entry],
+                # Same shape as CeremonyPlan.dump(); legacy keeps the old
+                # stamp/audit format for these documents.
+                signers={"legacy": True, "entries": [entry]},
                 signers_completed=1 if status == "signed" else 0,
+                ceremony_id=uuid.uuid4().hex
+                if status == "awaiting_signature"
+                else None,
             )
         )
 
 
 def downgrade() -> None:
+    op.drop_column("pdf_documents", "ceremony_id")
     op.drop_column("pdf_documents", "presign_bytes")
     op.drop_column("pdf_documents", "signers_completed")
     op.drop_column("pdf_documents", "signers")

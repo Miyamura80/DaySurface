@@ -17,7 +17,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class PdfDocStatus(StrEnum):
@@ -113,17 +113,17 @@ class GmailDraftDestination(BaseModel):
 
 
 class DownloadDestination(BaseModel):
-    """Hand the PDF back to the caller instead of delivering it somewhere."""
+    """Hand back a signed, expiring link to the PDF instead of delivering it.
+
+    Link only: the bytes never enter a tool result (PRD FR-10), so a signed
+    document cannot land in the conversation. The link expires after
+    pdf_forms.download_url_ttl_minutes and only serves these exact bytes.
+    Unknown keys (e.g. a ``mode: "bytes"`` request) are refused, not ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     type: Literal["download"] = "download"
-    mode: Literal["url", "bytes"] = Field(
-        default="url",
-        description=(
-            "url: a signed link that expires (pdf_forms.download_url_ttl_"
-            "minutes) - bytes stay out of the conversation. bytes: base64 in "
-            "the result (CLI/API callers)."
-        ),
-    )
     filename: str | None = None
 
 
@@ -365,15 +365,10 @@ class PdfExportedAttachment(BaseModel):
 
 
 class PdfDownload(BaseModel):
-    """What a ``download`` export hands back: a signed link or the bytes."""
+    """What a ``download`` export hands back: a signed, expiring link."""
 
-    url: str | None = Field(default=None, description="Signed link (mode='url')")
-    expires_at_utc: str | None = Field(
-        default=None, description="When the link stops working (mode='url')"
-    )
-    data_base64: str | None = Field(
-        default=None, description="PDF bytes, base64 (mode='bytes' only)"
-    )
+    url: str = Field(description="Signed link to the exported PDF")
+    expires_at_utc: str = Field(description="When the link stops working")
 
 
 class PdfDelivery(BaseModel):

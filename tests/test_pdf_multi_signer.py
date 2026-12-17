@@ -5,38 +5,28 @@ name/address/presence statement, one seal after the last signer, the edit
 lock for the whole ceremony, revert-on-cancel, and the plan validation.
 """
 
-import asyncio
 import io
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from mcp.server.elicitation import AcceptedElicitation, DeclinedElicitation
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from mcp_server.app_tools import pdf_signer as app_tools
-from mcp_server.enhancers import pdf_forms as enhancer
-from mcp_server.enhancers.base import EnhancedTool
-from mcp_server.enhancers.pdf_forms import (
-    _ElicitedSignature,
-    _ElicitedWitnessSignature,
-    pdf_request_signature_enhanced,
-)
 from models.pdf_forms import PdfEditInput, SetFieldOp
 from models.pdf_signing import (
     PdfRequestSignatureInput,
     SignaturePlacement,
     SignerFields,
     SignerSpec,
-    WitnessInput,
 )
 from services import pdf_documents_repo as repo
 from services.pdf_ceremony import (
     PdfSignatureRequestError,
     PdfSignerStepError,
-    abort_signing,
-    sign_step,
+    cancel_ceremony,
+    plan_of,
+    steps,
 )
 from services.pdf_forms_svc import (
     PdfDocumentLockedError,
@@ -45,34 +35,18 @@ from services.pdf_forms_svc import (
     pdf_export,
     pdf_request_signature,
 )
+from tests.pdf_ceremony_harness import (
+    ADDRESS,
+    DIRECTOR,
+    WITNESS,
+    CeremonyTestBase,
+    director_and_witness,
+)
 from tests.pdf_fixtures import (
     make_acroform_pdf,
     make_flat_pdf,
     make_share_certificate_pdf,
 )
-from tests.pdf_harness import PdfSigningTestBase
-
-DIRECTOR = "Eito Miyamura"
-WITNESS = "Jane Witness"
-ADDRESS = "1 Example Street, London, EC1A 1AA"
-
-
-def _director_and_witness(**witness_fields) -> list[SignerSpec]:
-    fields = witness_fields or {
-        "name_field": "witness_name",
-        "address_field": "witness_address",
-    }
-    return [
-        SignerSpec(
-            role="director",
-            placement=SignaturePlacement(field_name="director_signature"),
-        ),
-        SignerSpec(
-            role="witness",
-            placement=SignaturePlacement(field_name="witness_signature"),
-            fields=SignerFields(**fields),
-        ),
-    ]
 
 
 def _seal_status(data: bytes):
@@ -92,42 +66,7 @@ def _seal_status(data: bytes):
     return sigs, validate_pdf_signature(sigs[0], vc)
 
 
-class _Base(PdfSigningTestBase):
-    def _request_plan(self, doc_id: str, signers: list[SignerSpec]):
-        return pdf_request_signature(
-            PdfRequestSignatureInput(user_id="u1", doc_id=doc_id, signers=signers)
-        )
-
-    def _open_certificate(self) -> str:
-        opened = self._open(make_share_certificate_pdf(), filename="cert.pdf")
-        self._request_plan(opened.doc_id, _director_and_witness())
-        return opened.doc_id
-
-    def _step(
-        self,
-        doc_id: str,
-        name: str,
-        *,
-        witness_address: str | None = None,
-        witness_present: bool = False,
-        **kw,
-    ):
-        if witness_address is not None or witness_present:
-            kw["witness"] = WitnessInput(
-                address=witness_address or "", present=witness_present
-            )
-        return sign_step(
-            doc_id=doc_id,
-            user_id="u1",
-            typed_name=name,
-            consent=True,
-            channel="app",
-            confirmed_via_elicitation=False,
-            **kw,
-        )
-
-
-class TestDirectorAndWitnessCeremony(_Base):
+class TestDirectorAndWitnessCeremony(CeremonyTestBase):
     def test_full_ceremony_two_stamps_two_audits_one_seal(self):
         doc_id = self._open_certificate()
         doc, director = self._step(doc_id, DIRECTOR, signer_index=0)
@@ -178,7 +117,7 @@ class TestDirectorAndWitnessCeremony(_Base):
     def test_witness_address_stamped_without_address_field(self):
         opened = self._open(make_share_certificate_pdf())
         self._request_plan(
-            opened.doc_id, _director_and_witness(name_field="witness_name")
+            opened.doc_id, director_and_witness(name_field="witness_name")
         )
         self._step(opened.doc_id, DIRECTOR)
         doc, _ = self._step(
@@ -238,23 +177,94 @@ class TestDirectorAndWitnessCeremony(_Base):
         doc_id = self._open_certificate()
         before = repo.load_document(doc_id, "u1").current_bytes
         self._step(doc_id, DIRECTOR)
-        doc = abort_signing(
-            doc_id=doc_id,
-            user_id="u1",
-            reason="user_cancelled_in_app",
-            channel="app",
-            back_to_open=True,
-        )
+        doc = self._cancel(doc_id, expect_signed=1)
         assert doc.status == repo.PDF_STATUS_OPEN
         assert doc.current_bytes == before
         assert doc.signers_completed == 0
         assert (doc.audit or [])[-1]["discarded_signatures"] == 1
 
+    def _cancel(self, doc_id: str, **kw):
+        return cancel_ceremony(
+            doc_id=doc_id,
+            user_id="u1",
+            reason="user_cancelled_in_app",
+            channel="app",
+            **kw,
+        )
 
-class TestPlanValidation(_Base):
+    def test_cancel_refused_when_a_signature_landed_unseen(self):
+        # The app showed 0 signatures; the director signed on another screen.
+        doc_id = self._open_certificate()
+        self._step(doc_id, DIRECTOR)
+        with pytest.raises(PdfSignerStepError, match="1 signature"):
+            self._cancel(doc_id, expect_signed=0)
+        doc = repo.load_document(doc_id, "u1")
+        assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
+        assert doc.signers_completed == 1
+
+    def test_cancel_racing_a_step_still_restores_unsigned_bytes(self):
+        # A step lands between the cancel's read and its write: the cancel
+        # re-reads and restores the pre-ceremony bytes, never the stamped ones.
+        doc_id = self._open_certificate()
+        before = repo.load_document(doc_id, "u1").current_bytes
+        real_load = steps.load_document
+        calls = {"n": 0}
+
+        def load_then_sign(d_id, u_id):
+            doc = real_load(d_id, u_id)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                self._step(doc_id, DIRECTOR)
+            return doc
+
+        with patch.object(steps, "load_document", load_then_sign):
+            doc = self._cancel(doc_id)
+        assert doc.status == repo.PDF_STATUS_OPEN
+        assert doc.current_bytes == before
+        assert doc.presign_bytes is None
+        assert (doc.audit or [])[-1]["discarded_signatures"] == 1
+
+    def test_stale_step_after_restart_rejected(self):
+        # A step from a cancelled ceremony must not land on its replacement.
+        doc_id = self._open_certificate()
+        old = repo.load_document(doc_id, "u1")
+        self._cancel(doc_id)
+        self._request_plan(doc_id, director_and_witness())
+        real_load = steps.load_document
+
+        def stale(d_id, u_id):
+            doc = real_load(d_id, u_id)
+            doc.ceremony_id = old.ceremony_id
+            return doc
+
+        with (
+            patch.object(steps, "load_document", stale),
+            pytest.raises(repo.PdfCeremonyReplacedError),
+        ):
+            self._step(doc_id, DIRECTOR)
+        assert repo.load_document(doc_id, "u1").signers_completed == 0
+
+    def test_rollback_does_not_cancel_a_newer_ceremony(self):
+        doc_id = self._open_certificate()
+        old_id = repo.load_document(doc_id, "u1").ceremony_id
+        self._cancel(doc_id)
+        self._request_plan(doc_id, director_and_witness())
+        with pytest.raises(repo.PdfCeremonyReplacedError):
+            self._cancel(doc_id, expect_ceremony=old_id)
+        doc = repo.load_document(doc_id, "u1")
+        assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
+
+    def test_cancel_with_no_ceremony_is_refused(self):
+        doc_id = self._open_certificate()
+        self._cancel(doc_id)
+        with pytest.raises(PdfSignerStepError, match="no signing ceremony"):
+            self._cancel(doc_id)
+
+
+class TestPlanValidation(CeremonyTestBase):
     def test_witness_first_rejected(self):
         opened = self._open(make_share_certificate_pdf())
-        plan = list(reversed(_director_and_witness()))
+        plan = list(reversed(director_and_witness()))
         with pytest.raises(PdfSignatureRequestError, match="witness attests"):
             self._request_plan(opened.doc_id, plan)
 
@@ -270,7 +280,7 @@ class TestPlanValidation(_Base):
 
     def test_name_field_must_be_text(self):
         opened = self._open(make_share_certificate_pdf())
-        plan = _director_and_witness(name_field="director_signature")
+        plan = director_and_witness(name_field="director_signature")
         with pytest.raises(PdfSignatureRequestError, match="writable text field"):
             self._request_plan(opened.doc_id, plan)
 
@@ -314,6 +324,24 @@ class TestPlanValidation(_Base):
         # The embedded audit keeps the single-signer dict shape.
         assert json.loads(info["/MyMCPSignatureAudit"])["typed_name"] == DIRECTOR
 
+    @pytest.mark.parametrize("label", [None, "signer", "Signer"])
+    def test_one_signer_list_is_never_legacy(self, label):
+        # The old format follows from the request shape (placement=), never
+        # from the label text: a one-entry signers list gets the new format.
+        opened = self._open(make_acroform_pdf())
+        spec = SignerSpec(
+            role="signer", placement=SignaturePlacement(field_name="signature")
+        )
+        if label is not None:
+            spec = spec.model_copy(update={"label": label})
+        self._request_plan(opened.doc_id, [spec])
+        assert plan_of(repo.load_document(opened.doc_id, "u1")).legacy is False
+        doc, _ = self._step(opened.doc_id, DIRECTOR)
+        info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
+        audit = json.loads(info["/MyMCPSignatureAudit"])
+        assert audit["ceremony"] == "multi_party"
+        assert audit["signers"][0]["typed_name"] == DIRECTOR
+
     def test_two_plain_signers_are_both_labelled(self):
         # Only a lone default "Signer" keeps the unlabelled legacy stamp; two
         # role=signer parties (buyer/seller) each get their label.
@@ -344,138 +372,10 @@ class TestPlanValidation(_Base):
 
     def test_single_director_audit_records_role(self):
         opened = self._open(make_share_certificate_pdf())
-        self._request_plan(opened.doc_id, _director_and_witness()[:1])
+        self._request_plan(opened.doc_id, director_and_witness()[:1])
         doc, audit = self._step(opened.doc_id, DIRECTOR)
         assert doc.status == repo.PDF_STATUS_SIGNED
         assert audit.role == "director"
         info = PdfReader(io.BytesIO(doc.current_bytes)).metadata or {}
         record = json.loads(info["/MyMCPSignatureAudit"])
         assert record["signers"][0]["role"] == "director"
-
-
-class TestCeremonySurfaces(_Base):
-    def test_get_document_lists_signers_and_witness_statement(self):
-        doc_id = self._open_certificate()
-        before = app_tools.get_document(doc_id, user_id="u1")
-        assert before.current_signer == 0
-        assert [s.status for s in before.signers] == ["awaiting", "pending"]
-        self._step(doc_id, DIRECTOR)
-        after = app_tools.get_document(doc_id, user_id="u1")
-        assert after.current_signer == 1
-        assert after.signers[0].signed_by == DIRECTOR
-        assert after.signers[1].witness_statement == (
-            f"I confirm I was physically present when {DIRECTOR} signed."
-        )
-
-    def test_app_sign_steps_through_signers(self):
-        doc_id = self._open_certificate()
-        ctx = MagicMock()
-        ctx.configure_mock(**{"session.check_client_capability.return_value": False})
-        first = asyncio.run(
-            app_tools.sign(
-                ctx, doc_id, DIRECTOR, consent=True, user_id="u1", signer_index=0
-            )
-        )
-        assert first.status == "step_signed"
-        assert first.next_signer == 1
-        second = asyncio.run(
-            app_tools.sign(
-                ctx,
-                doc_id,
-                WITNESS,
-                consent=True,
-                user_id="u1",
-                signer_index=1,
-                witness_address=ADDRESS,
-                witness_present=True,
-            )
-        )
-        assert second.status == "signed"
-
-    def _tool(self, doc_id: str, answers) -> tuple[MagicMock, AsyncMock]:
-        request = PdfRequestSignatureInput(
-            user_id="u1", doc_id=doc_id, signers=_director_and_witness()
-        )
-        elicit = AsyncMock(side_effect=answers)
-        tool = MagicMock(spec=EnhancedTool)
-        tool.configure_mock(
-            input=request,
-            call=MagicMock(side_effect=lambda: pdf_request_signature(request)),
-            can_show_app=False,
-            can_elicit=True,
-            elicit=elicit,
-        )
-        return tool, elicit
-
-    def test_elicitation_runs_each_signer_in_turn(self):
-        opened = self._open(make_share_certificate_pdf())
-        tool, elicit = self._tool(
-            opened.doc_id,
-            [
-                AcceptedElicitation(
-                    data=_ElicitedSignature(full_name=DIRECTOR, consent=True)
-                ),
-                AcceptedElicitation(
-                    data=_ElicitedWitnessSignature(
-                        full_name=WITNESS, consent=True, address=ADDRESS, present=True
-                    )
-                ),
-            ],
-        )
-        result = asyncio.run(pdf_request_signature_enhanced(tool))
-        assert result.status == "signed"
-        assert [s.signed_by for s in result.signers] == [DIRECTOR, WITNESS]
-        witness_prompt = elicit.await_args_list[1].kwargs["message"]
-        assert f"physically present when {DIRECTOR} signed" in witness_prompt
-
-    def test_witness_decline_reverts_whole_ceremony(self):
-        opened = self._open(make_share_certificate_pdf())
-        before = repo.load_document(opened.doc_id, "u1").current_bytes
-        tool, _ = self._tool(
-            opened.doc_id,
-            [
-                AcceptedElicitation(
-                    data=_ElicitedSignature(full_name=DIRECTOR, consent=True)
-                ),
-                DeclinedElicitation(),
-            ],
-        )
-        result = asyncio.run(pdf_request_signature_enhanced(tool))
-        assert result.status == "signing_declined"
-        doc = repo.load_document(opened.doc_id, "u1")
-        assert doc.status == repo.PDF_STATUS_OPEN
-        assert doc.current_bytes == before
-
-    def test_lost_step_race_mid_elicitation_reverts_whole_ceremony(self):
-        opened = self._open(make_share_certificate_pdf())
-        before = repo.load_document(opened.doc_id, "u1").current_bytes
-        tool, _ = self._tool(
-            opened.doc_id,
-            [
-                AcceptedElicitation(
-                    data=_ElicitedSignature(full_name=DIRECTOR, consent=True)
-                ),
-                AcceptedElicitation(
-                    data=_ElicitedWitnessSignature(
-                        full_name=WITNESS, consent=True, address=ADDRESS, present=True
-                    )
-                ),
-            ],
-        )
-        real = enhancer.sign_step
-        calls = []
-
-        def racing(**kw):
-            calls.append(kw["signer_index"])
-            if len(calls) == 2:  # another surface signed this step first
-                raise repo.PdfCeremonyStepConflictError(
-                    doc_id=kw["doc_id"], expected=1, actual=2
-                )
-            return real(**kw)
-
-        with patch.object(enhancer, "sign_step", side_effect=racing):
-            result = asyncio.run(pdf_request_signature_enhanced(tool))
-        assert result.status == "signing_declined"
-        doc = repo.load_document(opened.doc_id, "u1")
-        assert doc.status == repo.PDF_STATUS_OPEN
-        assert doc.current_bytes == before  # director's signature discarded

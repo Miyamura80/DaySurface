@@ -104,6 +104,17 @@ class PdfCeremonyStepConflictError(PdfDocumentError):
         )
 
 
+class PdfCeremonyReplacedError(PdfDocumentError):
+    """A step or cancel targeted a ceremony that was cancelled or restarted."""
+
+    def __init__(self, doc_id: str) -> None:
+        super().__init__(
+            f"Document {doc_id!r}: the signing ceremony this request belonged "
+            "to was cancelled or restarted in the meantime, so nothing was "
+            "changed. Reload the document in the signing UI."
+        )
+
+
 @dataclass(frozen=True)
 class CeremonyUpdate:
     """Multi-signer column changes for :func:`update_document`.
@@ -113,10 +124,14 @@ class CeremonyUpdate:
     condition").
     """
 
-    signers: list[dict[str, Any]] | None | _Unset = _UNSET
+    signers: dict[str, Any] | None | _Unset = _UNSET
     signers_completed: int | _Unset = _UNSET
     presign_bytes: bytes | None | _Unset = _UNSET
+    ceremony_id: str | None | _Unset = _UNSET
     expect_signers_completed: int | None = None
+    # The ceremony the caller loaded: refuses a write that would land on a
+    # different (restarted) ceremony even when status and step match.
+    expect_ceremony_id: str | None = None
     # Required status for the write (checked and CAS-filtered): a ceremony
     # step must not land on a document a concurrent cancel just reopened.
     expect_status: PdfDocStatus | None = None
@@ -180,6 +195,8 @@ def _ceremony_values(ceremony: CeremonyUpdate) -> dict[str, Any]:
         values["signers_completed"] = ceremony.signers_completed
     if ceremony.presign_bytes is not _UNSET:
         values["presign_bytes"] = ceremony.presign_bytes
+    if ceremony.ceremony_id is not _UNSET:
+        values["ceremony_id"] = ceremony.ceremony_id
     return values
 
 
@@ -195,6 +212,10 @@ def _ceremony_cas(query, doc: PdfDocument, ceremony: CeremonyUpdate | None):
                 requested=ceremony.expect_status.value,
             )
         query = query.filter(PdfDocument.status == ceremony.expect_status.value)
+    if ceremony.expect_ceremony_id is not None:
+        if doc.ceremony_id != ceremony.expect_ceremony_id:
+            raise PdfCeremonyReplacedError(doc.doc_id)
+        query = query.filter(PdfDocument.ceremony_id == ceremony.expect_ceremony_id)
     expected = ceremony.expect_signers_completed
     if expected is not None:
         if doc.signers_completed != expected:
@@ -209,6 +230,12 @@ def _lost_race_error(
     fresh: PdfDocument, new_status: PdfDocStatus | None, ceremony: CeremonyUpdate | None
 ) -> PdfDocumentError:
     """The error for a CAS write that matched no row (a concurrent writer won)."""
+    if (
+        ceremony is not None
+        and ceremony.expect_ceremony_id is not None
+        and fresh.ceremony_id != ceremony.expect_ceremony_id
+    ):
+        return PdfCeremonyReplacedError(fresh.doc_id)
     expected = ceremony.expect_signers_completed if ceremony else None
     if expected is not None and fresh.signers_completed != expected:
         return PdfCeremonyStepConflictError(

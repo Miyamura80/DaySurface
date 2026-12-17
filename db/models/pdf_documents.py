@@ -44,7 +44,12 @@ class PdfDocument(Base):
     # and each signer's completed audit record), as CeremonyPlan.dump().
     # NULL until a signature is requested; migration 020 backfilled rows
     # that only had ``placement``.
-    signers: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    signers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Identity of the running ceremony, new for every signature request and
+    # cleared on cancel. Each step and each cancel compare-and-sets on it, so
+    # a step or cancel that loaded an earlier ceremony can never land on a
+    # later one (cancel, edit, re-request in between).
+    ceremony_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # How many signers have completed; the compare-and-set key for each
     # ceremony step (status stays awaiting_signature between steps).
     signers_completed: Mapped[int] = mapped_column(

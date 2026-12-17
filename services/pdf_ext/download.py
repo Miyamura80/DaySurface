@@ -110,10 +110,7 @@ def _deliver_download(
     data: bytes,
     ctx: ExportContext,
 ) -> PdfDelivery:
-    if destination.mode == "bytes":
-        return PdfDelivery(
-            download=PdfDownload(data_base64=base64.b64encode(data).decode("ascii"))
-        )
+    del destination  # link only; the filename was already resolved
     ttl = dt.timedelta(minutes=global_config.pdf_forms.download_url_ttl_minutes)
     expires = dt.datetime.now(dt.UTC) + ttl
     token = mint_token(

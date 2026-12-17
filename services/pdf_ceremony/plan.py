@@ -9,7 +9,13 @@ overlap.
 from __future__ import annotations
 
 from db.models.pdf_documents import PdfDocument
-from models.pdf_signing import CeremonyPlan, PlanEntry, SignaturePlacement, SignerSpec
+from models.pdf_signing import (
+    CeremonyPlan,
+    PdfRequestSignatureInput,
+    PlanEntry,
+    SignaturePlacement,
+    SignerSpec,
+)
 from services import ModelFacingError
 from services.pdf_inspect import PdfInspection, inspect_pdf
 from services.pdf_signing import (
@@ -129,13 +135,14 @@ def _check_no_overlap(plan: CeremonyPlan, data: bytes) -> None:
 
 
 def open_ceremony(
-    specs: list[SignerSpec], data: bytes
+    request: PdfRequestSignatureInput, data: bytes
 ) -> tuple[PdfInspection, CeremonyPlan]:
-    """Validate ``specs`` against the document; return (inspection, plan).
+    """Validate the requested plan against the document; return (inspection, plan).
 
     Rejects witnesses with nobody to attest, shared signature fields,
     overlapping stamps and bad name/address fields. Nothing is stored.
     """
+    specs = request.signer_plan()
     inspection = inspect_pdf(data, include_text_layout=False)
     for i, spec in enumerate(specs):
         _check_placement(spec.placement, inspection)
@@ -151,6 +158,6 @@ def open_ceremony(
             "Two signers share a signature field; each needs their own."
         )
     _check_signer_fields(specs, inspection)
-    plan = CeremonyPlan.from_specs(specs)
+    plan = CeremonyPlan.from_request(request)
     _check_no_overlap(plan, data)
     return inspection, plan

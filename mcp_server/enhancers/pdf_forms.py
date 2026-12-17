@@ -18,7 +18,9 @@ Part of the PDF core (isolation seam): no Gmail imports.
 """
 
 import asyncio
+import contextlib
 
+from loguru import logger as log
 from mcp.server.elicitation import AcceptedElicitation
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, Field
@@ -39,8 +41,15 @@ from models.pdf_signing import (
     WitnessInput,
 )
 from services import ModelFacingError
-from services.pdf_ceremony import abort_signing, plan_of, sign_step, wording
+from services.pdf_ceremony import (
+    PdfSignerStepError,
+    cancel_ceremony,
+    plan_of,
+    sign_step,
+    wording,
+)
 from services.pdf_documents_repo import load_document
+from services.pdf_signing import PdfSigningInputError
 
 SIGNER_APP_URI = "ui://daysurface/pdf_signer"
 
@@ -80,8 +89,11 @@ class _ElicitedSignature(BaseModel):
     full_name: str = Field(
         description="Your full legal name, typed by you - this is your signature"
     )
+    # Checkbox-like fields default to False: some hosts leave an unticked
+    # box (or an untouched field) out of the answer altogether.
     consent: bool = Field(
-        description=("I agree that typing my name constitutes my electronic signature")
+        default=False,
+        description="I agree that typing my name constitutes my electronic signature",
     )
 
     def witness(self) -> WitnessInput | None:
@@ -92,9 +104,10 @@ class _ElicitedSignature(BaseModel):
 class _ElicitedWitnessSignature(_ElicitedSignature):
     """Witness step: also their address and the presence confirmation."""
 
-    address: str = Field(description="Your full address (as the witness)")
+    address: str = Field(default="", description="Your full address (as the witness)")
     present: bool = Field(
-        description="I confirm I was physically present when the signer signed"
+        default=False,
+        description="I confirm I was physically present when the signer signed",
     )
 
     def witness(self) -> WitnessInput:
@@ -107,102 +120,140 @@ _UNAVAILABLE_ELICIT = (
     "(any signatures from this attempt were discarded); the filled PDF can "
     "be exported with pdf_export and signed elsewhere."
 )
+_DECLINED = (
+    "Signing was declined, so the ceremony was cancelled and any signatures "
+    "already given in it were discarded. The document is editable again; ask "
+    "the user what they'd like to change."
+)
+_FAILED = (
+    "Signing failed part-way, so the ceremony was cancelled and any "
+    "signatures already given in it were discarded. The document is editable "
+    "again; call pdf_request_signature to start over."
+)
+
+# How often one signer may re-enter a step whose inputs were rejected (a
+# witness address that is too long, a name the stamp cannot render, ...)
+# before the ceremony is cancelled. Signatures already given are kept while
+# the same signer retries.
+_STEP_ATTEMPTS = 3
 
 
-async def _elicit_ceremony(
-    tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult],
-) -> PdfRequestSignatureResult:
-    """Run every remaining signer through a host-native dialog, in order.
+class _Ceremony:
+    """One elicited ceremony run, tied to the ceremony id it started on."""
 
-    Any decline, withheld consent, rejected step or host error cancels the
-    ceremony (and discards signatures already given in it), so a half-signed
-    document is never left behind.
-    """
-    doc_id = tool.input.doc_id
-    user_id = tool.input.user_id
+    def __init__(
+        self, tool: EnhancedTool[PdfRequestSignatureInput, PdfRequestSignatureResult]
+    ) -> None:
+        self.tool = tool
+        self.doc_id = tool.input.doc_id
+        self.user_id = tool.input.user_id
+        self.ceremony_id = load_document(self.doc_id, self.user_id).ceremony_id
 
-    def _abort(reason: str) -> None:
-        abort_signing(
-            doc_id=doc_id,
-            user_id=user_id,
-            reason=reason,
-            channel="elicitation",
-            back_to_open=True,
+    def result(self, status, guidance: str) -> PdfRequestSignatureResult:
+        return PdfRequestSignatureResult(
+            doc_id=self.doc_id, status=status, guidance=guidance
         )
 
-    while True:
-        doc = load_document(doc_id, user_id)
+    def cancel(self, reason: str) -> None:
+        """Roll back this ceremony; nothing to do if it already ended."""
+        # Already cancelled, finished or replaced by a newer request: there is
+        # nothing of this ceremony left to roll back.
+        with contextlib.suppress(ModelFacingError):
+            cancel_ceremony(
+                doc_id=self.doc_id,
+                user_id=self.user_id,
+                reason=reason,
+                channel="elicitation",
+                expect_ceremony=self.ceremony_id,
+            )
+
+    async def _answer(self, plan: CeremonyPlan, index: int, prompt: str):
+        """Ask the current signer; None means they declined."""
+        witness = plan.entries[index].role == "witness"
+        schema = _ElicitedWitnessSignature if witness else _ElicitedSignature
+        elicited = await self.tool.elicit(message=prompt, schema=schema)
+        # The result union isn't parameterized by the schema, so re-validate
+        # the accepted payload into the schema model at this boundary.
+        if not isinstance(elicited, AcceptedElicitation):
+            return None
+        answer = schema.model_validate(elicited.data)
+        if not answer.consent or not answer.full_name.strip():
+            return None
+        return answer
+
+    async def _sign_current(self) -> PdfRequestSignatureResult | None:
+        """Run the current signer's step; a result ends the ceremony."""
+        doc = load_document(self.doc_id, self.user_id)
         plan = plan_of(doc)
         index = plan.current(doc.signers_completed)
         if index is None:  # finished by another channel meanwhile
-            return _signed_result(doc_id, plan)
-        witness = plan.entries[index].role == "witness"
-        schema = _ElicitedWitnessSignature if witness else _ElicitedSignature
-        try:
-            elicited = await tool.elicit(
-                message=wording.elicitation_prompt(plan, index, doc.filename),
-                schema=schema,
-            )
-        except MCPError:
-            # Declared-but-broken host (see pdf_signer.sign for the Goose
-            # variant). Letting this propagate would trip the enhancer's
-            # headless fallback, whose idempotent awaiting branch returns
-            # "awaiting" forever - leaving the document locked with no
-            # signing surface. Roll back instead.
-            _abort("elicitation_failed")
-            return PdfRequestSignatureResult(
-                doc_id=doc_id,
-                status="signing_unavailable",
-                guidance=_UNAVAILABLE_ELICIT,
-            )
-        # The result union isn't parameterized by the schema, so re-validate
-        # the accepted payload into the schema model at this boundary.
-        answer = (
-            schema.model_validate(elicited.data)
-            if isinstance(elicited, AcceptedElicitation)
-            else None
+            return _signed_result(self.doc_id, plan)
+        base = wording.elicitation_prompt(plan, index, doc.filename)
+        prompt = base
+        for attempt in range(1, _STEP_ATTEMPTS + 1):
+            answer = await self._answer(plan, index, prompt)
+            if answer is None:
+                self.cancel("elicitation_declined")
+                return self.result("signing_declined", _DECLINED)
+            try:
+                # Blocking work (pypdf clone + stamp + RSA seal) off the loop.
+                signed_doc, _ = await asyncio.to_thread(
+                    sign_step,
+                    doc_id=self.doc_id,
+                    user_id=self.user_id,
+                    typed_name=answer.full_name,
+                    consent=answer.consent,
+                    channel="elicitation",
+                    confirmed_via_elicitation=True,
+                    signer_index=index,
+                    witness=answer.witness(),
+                )
+            except (PdfSignerStepError, PdfSigningInputError) as exc:
+                # The signer's own inputs: let the same signer try again.
+                prompt = wording.retry_prompt(base, str(exc), _STEP_ATTEMPTS - attempt)
+                continue
+            if signed_doc.status == PdfDocStatus.SIGNED:
+                return _signed_result(self.doc_id, plan_of(signed_doc))
+            return None
+        self.cancel("elicitation_invalid_step")
+        return self.result(
+            "signing_declined",
+            f"The signer's inputs were rejected {_STEP_ATTEMPTS} times. {_FAILED}",
         )
-        if answer is None or not answer.consent or not answer.full_name.strip():
-            _abort("elicitation_declined")
-            return PdfRequestSignatureResult(
-                doc_id=doc_id,
-                status="signing_declined",
-                guidance=(
-                    "Signing was declined, so the ceremony was cancelled and "
-                    "any signatures already given in it were discarded. The "
-                    "document is editable again; ask the user what they'd "
-                    "like to change."
-                ),
-            )
+
+    async def run(self) -> PdfRequestSignatureResult:
+        """Every remaining signer in order; never leaves a half-signed lock.
+
+        Whatever ends the run early - a decline, a host that cannot show the
+        prompt or sends an answer outside the schema, a lost race, a PDF or
+        database error, or the task being cancelled - rolls this ceremony
+        back, so the document is never left awaiting with no way to sign.
+        """
         try:
-            # Blocking work (pypdf clone + stamp + RSA seal) off the loop.
-            signed_doc, _ = await asyncio.to_thread(
-                sign_step,
-                doc_id=doc_id,
-                user_id=user_id,
-                typed_name=answer.full_name,
-                consent=answer.consent,
-                channel="elicitation",
-                confirmed_via_elicitation=True,
-                signer_index=index,
-                witness=answer.witness(),
-            )
+            while True:
+                done = await self._sign_current()
+                if done is not None:
+                    return done
+        except asyncio.CancelledError:
+            self.cancel("elicitation_cancelled")
+            raise
+        except (MCPError, ValueError):
+            # Declared-but-broken host (see pdf_signer.sign for the Goose
+            # variant), or an accepted answer that does not match the schema.
+            self.cancel("elicitation_failed")
+            return self.result("signing_unavailable", _UNAVAILABLE_ELICIT)
         except ModelFacingError as exc:
-            # Any rejected step - bad inputs, a lost step race, a state
-            # change - would otherwise leave earlier signatures applied with
-            # no signing surface left. Roll the whole ceremony back.
-            _abort("elicitation_invalid_step")
-            return PdfRequestSignatureResult(
-                doc_id=doc_id,
-                status="signing_declined",
-                guidance=(
-                    f"The signing step was rejected: {exc} The ceremony was "
-                    "cancelled and the document is editable again; call "
-                    "pdf_request_signature to start over."
-                ),
-            )
-        if signed_doc.status == PdfDocStatus.SIGNED:
-            return _signed_result(doc_id, plan_of(signed_doc))
+            # A lost step race, a ceremony cancelled elsewhere, a document
+            # that expired: the text is written for the model.
+            self.cancel("elicitation_step_rejected")
+            return self.result("signing_declined", f"{exc} {_FAILED}")
+        except Exception:  # noqa: BLE001
+            # Defensive boundary: letting anything escape would trip the
+            # enhancer crash fallback, which replays the "awaiting" result
+            # for a document nobody can sign here. Roll back and say so.
+            log.exception("pdf signing ceremony failed for {}", self.doc_id)
+            self.cancel("elicitation_error")
+            return self.result("signing_unavailable", _FAILED)
 
 
 def _signed_result(doc_id: str, plan: CeremonyPlan) -> PdfRequestSignatureResult:
@@ -228,14 +279,13 @@ async def pdf_request_signature_enhanced(
         tool.send_app(SIGNER_APP_URI)
         return result
     if tool.can_elicit:
-        return await _elicit_ceremony(tool)
+        return await _Ceremony(tool).run()
     # Neither apps nor elicitation: don't leave the document locked.
-    abort_signing(
+    cancel_ceremony(
         doc_id=tool.input.doc_id,
         user_id=tool.input.user_id,
         reason="no_signing_channel_available",
         channel="none",
-        back_to_open=True,
     )
     return PdfRequestSignatureResult(
         doc_id=tool.input.doc_id,

@@ -222,26 +222,25 @@ class TestPerformSigning(PdfSigningTestBase):
         inspection = inspect_pdf(doc.current_bytes, include_text_layout=False)
         assert inspection.existing_signatures == ["MyMCP-Seal"]
 
-    def test_abort_back_to_open(self):
+    def test_cancel_back_to_open(self):
         doc_id = self._open_awaiting()
-        doc = pdf_ceremony.abort_signing(
+        doc = pdf_ceremony.cancel_ceremony(
             doc_id=doc_id,
             user_id="u1",
             reason="user_cancelled_in_app",
             channel="app",
-            back_to_open=True,
         )
         assert doc.status == repo.PDF_STATUS_OPEN
+        assert doc.ceremony_id is None
         assert (doc.audit or [])[-1]["event"] == "sign_aborted"
 
-    def test_abort_stays_awaiting(self):
+    def test_declined_confirmation_stays_awaiting(self):
         doc_id = self._open_awaiting()
-        doc = pdf_ceremony.abort_signing(
+        doc = pdf_ceremony.record_declined_confirmation(
             doc_id=doc_id,
             user_id="u1",
             reason="host_confirmation_declined",
             channel="app",
-            back_to_open=False,
         )
         assert doc.status == repo.PDF_STATUS_AWAITING_SIGNATURE
         assert (doc.audit or [])[-1]["reason"] == "host_confirmation_declined"
