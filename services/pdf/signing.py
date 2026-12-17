@@ -374,7 +374,17 @@ def _sealed_here_and_unchanged(data: bytes) -> bool:
             allow_fetching=False,
         )
         status = validate_pdf_signature(sigs[-1], context)
-    except (PdfError, CMSExtractionError, SignatureValidationError, ValueError):
+    except (
+        PdfError,
+        CMSExtractionError,
+        SignatureValidationError,
+        ValueError,
+        # A malformed field, such as a plain string in a signature field's
+        # /V, makes pyHanko's enumeration fail: treat it as unverified.
+        AttributeError,
+        KeyError,
+        TypeError,
+    ):
         return False
     return bool(
         status.intact
@@ -391,11 +401,9 @@ def read_embedded_audit(data: bytes) -> dict[str, Any] | None:
     the whole file: anyone can write the metadata key into an uploaded PDF,
     and an unverified claim must never be copied into a new sealed audit.
     """
-    if not _sealed_here_and_unchanged(data):
-        return None
     reader = PdfReader(io.BytesIO(data))
     raw = (reader.metadata or {}).get(_AUDIT_INFO_KEY)
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or not _sealed_here_and_unchanged(data):
         return None
     try:
         audit = json.loads(raw)

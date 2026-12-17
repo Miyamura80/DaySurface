@@ -9,6 +9,8 @@ import io
 
 import pytest
 from pydantic import ValidationError
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject, TextStringObject
 
 from models.pdf_signing import SignaturePlacement
 from services.pdf import ceremony, repo, signing
@@ -131,6 +133,25 @@ class TestPerformSigning(PdfSigningTestBase):
         doc, _ = self._sign(opened.doc_id)
         assert b"Eito Miyamura" in doc.current_bytes
         assert _validate_seal(doc.current_bytes).intact
+
+    def test_text_placeholder_in_an_unused_signature_field_does_not_block(self):
+        # Some forms store a plain string such as (Unsigned) in an empty
+        # signature field's /V. pyHanko reads every /V as a signature
+        # dictionary, so checking for an earlier seal must not crash on it.
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_acroform_pdf())))
+        for annot in writer.pages[0].annotations or []:
+            field = annot.get_object()
+            if field.get("/FT") == "/Sig":
+                field[NameObject("/V")] = TextStringObject("Unsigned")
+        # The audit key makes the reader go on to validate the signatures.
+        writer.add_metadata({"/MyMCPSignatureAudit": "{}"})
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        assert signing.read_embedded_audit(buffer.getvalue()) is None
+        opened = self._open(buffer.getvalue())
+        self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=300.0))
+        doc, _ = self._sign(opened.doc_id)
+        assert b"Eito Miyamura" in doc.current_bytes
 
     def test_tampering_is_detected(self):
         doc_id = self._open_awaiting()
