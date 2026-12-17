@@ -18,7 +18,7 @@ import httpx
 import pypdfium2 as pdfium
 import pytest
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject, RectangleObject
+from pypdf.generic import ArrayObject, NameObject, NumberObject, RectangleObject
 
 from api_server.routes.pdf_download import _content_disposition
 from db.models.pdf_documents import PdfDocument
@@ -35,6 +35,7 @@ from models.pdf_signing import (
 from services.pdf import forms_svc, repo, sources
 from services.pdf.ceremony import PdfSignatureRequestError, PdfSignerStepError
 from services.pdf.forms_svc import _default_export_filename, pdf_request_signature
+from services.pdf.inspection import PdfCorruptError
 from services.pdf.ports import resolve_source
 from services.pdf.sessions_svc import pdf_list_sessions
 from tests.pdf_ceremony_harness import (
@@ -127,6 +128,19 @@ class TestPlanStampsMustFit(CeremonyTestBase):
         with pytest.raises(PdfSignatureRequestError, match="run off page 1"):
             self._request_plan(
                 doc_id, [SignerSpec(role="signer", placement=_at(1, 500, 300))]
+            )
+
+    def test_malformed_crop_box_is_reported_as_corrupt(self):
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_flat_pdf())))
+        writer.pages[0][NameObject("/CropBox")] = ArrayObject(
+            [NumberObject(0), NameObject("/Foo")]
+        )
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        doc_id = self._open(buffer.getvalue()).doc_id
+        with pytest.raises(PdfCorruptError):
+            self._request_plan(
+                doc_id, [SignerSpec(role="signer", placement=_at(1, 100, 300))]
             )
 
     def test_stamp_on_a_negative_origin_page_is_drawn(self):

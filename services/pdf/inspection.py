@@ -127,16 +127,21 @@ def page_bounds(data: bytes) -> list[tuple[float, float, float, float]]:
     be (0, 0), so a width/height check alone misjudges offset pages. A page
     whose boxes do not overlap gets an empty area, so nothing fits on it.
     """
-    reader = PdfReader(io.BytesIO(data))
-    _ensure_decrypted(reader)
-    bounds = []
-    for p in reader.pages:
-        media, crop = p.mediabox, p.cropbox
-        left = max(float(media.left), float(crop.left))
-        bottom = max(float(media.bottom), float(crop.bottom))
-        right = min(float(media.right), float(crop.right))
-        top = min(float(media.top), float(crop.top))
-        bounds.append((left, bottom, max(left, right), max(bottom, top)))
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        _ensure_decrypted(reader)
+        bounds = []
+        for p in reader.pages:
+            media, crop = p.mediabox, p.cropbox
+            left = max(float(media.left), float(crop.left))
+            bottom = max(float(media.bottom), float(crop.bottom))
+            right = min(float(media.right), float(crop.right))
+            top = min(float(media.top), float(crop.top))
+            bounds.append((left, bottom, max(left, right), max(bottom, top)))
+    except (PdfReadError, ValueError, TypeError) as exc:
+        # pypdf raises ValueError for a box that is not four numbers; keep
+        # the same corrupt-PDF contract inspect_pdf gives for bad structure.
+        raise PdfCorruptError() from exc
     return bounds
 
 
