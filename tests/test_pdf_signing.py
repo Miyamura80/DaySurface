@@ -173,6 +173,20 @@ class TestPerformSigning(PdfSigningTestBase):
         embedded = seal_check.read_embedded_audit(buffer.getvalue())
         assert embedded.claimed and embedded.dropped
 
+    def test_a_damaged_audit_object_is_dropped_not_raised(self):
+        # The key points at an indirect object whose body is garbage.
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_acroform_pdf())))
+        writer.add_metadata({"/Producer": "test"})
+        ref = writer._add_object(TextStringObject("AUDITBODY"))  # noqa: SLF001
+        info = writer._info.get_object() if writer._info else None  # noqa: SLF001
+        assert isinstance(info, DictionaryObject)
+        info[NameObject("/MyMCPSignatureAudit")] = ref
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        damaged = buffer.getvalue().replace(b"(AUDITBODY)", b"<<<<[[[[ ")
+        embedded = seal_check.read_embedded_audit(damaged)
+        assert embedded.claimed and embedded.dropped
+
     def test_tampering_is_detected(self):
         doc_id = self._open_awaiting()
         doc, _ = self._sign(doc_id)

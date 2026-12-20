@@ -98,7 +98,10 @@ def read_embedded_audit(data: bytes) -> EmbeddedAudit:
     metadata = reader.metadata or {}
     if AUDIT_INFO_KEY not in metadata:
         return EmbeddedAudit(record=None, claimed=False)
-    raw = metadata[AUDIT_INFO_KEY]
+    # .get() keeps an indirect reference unresolved (indexing would resolve
+    # it, and a damaged object would then raise); a reference is not text,
+    # so it is dropped below like any other malformed claim.
+    raw = metadata.get(AUDIT_INFO_KEY)
     # A key that is present but not text is a malformed (or forged) claim:
     # it is dropped, and the signer is told so.
     if not isinstance(raw, str) or not _sealed_here_and_unchanged(data):
