@@ -242,6 +242,7 @@ class TestDownloadDestination(PdfSigningTestBase):
         assert missing.status_code == 404
         assert missing.headers["cache-control"] == "no-store"
         assert missing.headers["referrer-policy"] == "no-referrer"
+        assert "noindex" in missing.headers["x-robots-tag"]
 
     def test_link_reveals_nothing_readable(self):
         # URLs outlive their 15 minutes in browser history and proxy logs:
@@ -249,8 +250,10 @@ class TestDownloadDestination(PdfSigningTestBase):
         opened = self._open(PDF, filename="Secret Share Cert.pdf")
         token = self._export(opened.doc_id).download.url.rsplit("/", 1)[-1]
         raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
-        for secret in (b"u1", opened.doc_id.encode(), b"Secret", b'"d"'):
+        # Markers long enough that random ciphertext cannot hold them by chance.
+        for secret in (opened.doc_id.encode(), b"Secret Share Cert", b'{"d":"'):
             assert secret not in raw
+        assert not raw.startswith(b"{")
         assert set(download.verify_token(token)) == {"d", "o", "f", "h", "e"}
 
     def test_link_for_another_owner_is_refused(self):

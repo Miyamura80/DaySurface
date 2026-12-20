@@ -10,7 +10,12 @@ import io
 import pytest
 from pydantic import ValidationError
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject, TextStringObject
+from pypdf.generic import (
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    TextStringObject,
+)
 
 from models.pdf_signing import SignaturePlacement
 from services.pdf import ceremony, repo, seal_check, signing
@@ -153,6 +158,20 @@ class TestPerformSigning(PdfSigningTestBase):
         self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=300.0))
         doc, _ = self._sign(opened.doc_id)
         assert b"Eito Miyamura" in doc.current_bytes
+
+    def test_a_non_text_audit_key_counts_as_a_dropped_claim(self):
+        # A forged or malformed key must still be disclosed as dropped.
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_acroform_pdf())))
+        # add_metadata would coerce the value to text; write the raw number.
+        writer.add_metadata({"/Producer": "test"})
+        ref = writer._info  # noqa: SLF001 - pypdf has no public raw setter
+        info = ref.get_object() if ref is not None else None
+        assert isinstance(info, DictionaryObject)
+        info[NameObject("/MyMCPSignatureAudit")] = NumberObject(7)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        embedded = seal_check.read_embedded_audit(buffer.getvalue())
+        assert embedded.claimed and embedded.dropped
 
     def test_tampering_is_detected(self):
         doc_id = self._open_awaiting()

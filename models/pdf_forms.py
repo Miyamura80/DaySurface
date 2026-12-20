@@ -219,7 +219,13 @@ class PdfPageSize(BaseModel):
         return self.bottom + self.height
 
     def contains(self, x: float, y: float) -> bool:
-        """Whether the point (x, y) lies on the visible area."""
+        """Whether the point (x, y) lies on the visible area.
+
+        An empty area (boxes that do not overlap) contains no point at all,
+        not even its own corner.
+        """
+        if self.width <= 0 or self.height <= 0:
+            return False
         return self.left <= x <= self.right and self.bottom <= y <= self.top
 
     def describe(self) -> str:

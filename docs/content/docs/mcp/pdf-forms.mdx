@@ -46,7 +46,9 @@ placement visually.
 Coordinates everywhere are **PDF user space**, in points (1/72 inch). Each
 entry in `page_sizes` gives the page's visible area: its bottom-left corner
 (`left`, `bottom`, usually `0, 0`) plus `width` and `height`. `add_text`,
-`add_field` and signature placements must fall inside that area.
+`add_field` and `{page, x, y}` signature placements must fall inside that
+area. A `field_name` placement uses the document's own signature field
+where its author put it.
 
 ## Document lifecycle
 

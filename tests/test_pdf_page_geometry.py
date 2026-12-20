@@ -79,3 +79,10 @@ def test_reversed_box_corners_are_normalised():
     assert (area.left, area.bottom, area.width, area.height) == (50, 100, 500, 600)
     edited = apply_ops(data, [AddTextOp(page=1, x=100.0, y=200.0, text="ok")])
     assert edited.startswith(b"%PDF-")
+
+
+def test_an_empty_visible_area_contains_no_point():
+    from models.pdf_forms import PdfPageSize  # noqa: PLC0415 - local to this test
+
+    empty = PdfPageSize(page=1, left=10, bottom=10, width=0, height=0)
+    assert not empty.contains(10, 10)

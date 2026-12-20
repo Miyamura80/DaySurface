@@ -95,10 +95,13 @@ def read_embedded_audit(data: bytes) -> EmbeddedAudit:
     and an unverified claim must never be copied into a new sealed audit.
     """
     reader = PdfReader(io.BytesIO(data))
-    raw = (reader.metadata or {}).get(AUDIT_INFO_KEY)
-    if not isinstance(raw, str):
+    metadata = reader.metadata or {}
+    if AUDIT_INFO_KEY not in metadata:
         return EmbeddedAudit(record=None, claimed=False)
-    if not _sealed_here_and_unchanged(data):
+    raw = metadata[AUDIT_INFO_KEY]
+    # A key that is present but not text is a malformed (or forged) claim:
+    # it is dropped, and the signer is told so.
+    if not isinstance(raw, str) or not _sealed_here_and_unchanged(data):
         return EmbeddedAudit(record=None, claimed=True)
     try:
         audit = json.loads(raw)
