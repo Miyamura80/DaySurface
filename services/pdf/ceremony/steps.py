@@ -60,7 +60,6 @@ from services.pdf.signing import (
     SEAL_FIELD_NAME,
     apply_pades_seal,
     apply_stamp_and_audit,
-    read_embedded_audit,
     validate_ceremony,
 )
 
@@ -147,13 +146,14 @@ def _meta_lines(
     return lines
 
 
-def _info_audit(plan: CeremonyPlan, upto: int, earlier: dict | None) -> dict:
+def _info_audit(plan: CeremonyPlan, upto: int) -> dict:
     """Embedded audit: the legacy dict for a legacy plan, a list record otherwise.
 
-    ``earlier`` is the audit a previous signing left in the document before
-    this ceremony began. It is kept under its own key, never merged into this
-    ceremony's signers, so countersigning a signed PDF does not erase the
-    earlier evidence (its witness's presence confirmation, its hashes).
+    ``plan.earlier`` is the audit a previous signing left in the document
+    before this ceremony began. It is kept under its own key, never merged
+    into this ceremony's signers, so countersigning a signed PDF does not
+    erase the earlier evidence (its witness's presence confirmation, its
+    hashes).
     """
     audits = [e.signed.record() for e in plan.entries[: upto + 1] if e.signed]
     record = (
@@ -161,14 +161,9 @@ def _info_audit(plan: CeremonyPlan, upto: int, earlier: dict | None) -> dict:
         if plan.legacy
         else {"ceremony": "multi_party", "signer_count": plan.count, "signers": audits}
     )
-    if earlier is not None:
-        record["earlier"] = earlier
+    if plan.earlier is not None:
+        record["earlier"] = plan.earlier
     return record
-
-
-def _earlier_audit(doc: PdfDocument) -> dict | None:
-    """The audit embedded before this ceremony began (its pre-signing bytes)."""
-    return read_embedded_audit(doc.presign_bytes) if doc.presign_bytes else None
 
 
 def _seal_field(plan: CeremonyPlan, data: bytes) -> str:
@@ -260,7 +255,7 @@ def sign_step(
         entry.placement,
         name,
         _meta_lines(plan, entry, audit, stamped_lines),
-        _info_audit(plan, index, _earlier_audit(doc)),
+        _info_audit(plan, index),
     )
     last = plan.is_last(index)
     if last:

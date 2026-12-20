@@ -161,10 +161,16 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
                 ),
             ],
         )
-        self._step(again.doc_id, DIRECTOR)
-        doc, _ = self._step(
-            again.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
-        )
+        # The earlier seal was verified once, at request time: no step
+        # re-validates it.
+        with patch(
+            "services.pdf.seal_check._sealed_here_and_unchanged",
+            side_effect=AssertionError("earlier seal re-validated during a step"),
+        ):
+            self._step(again.doc_id, DIRECTOR)
+            doc, _ = self._step(
+                again.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+            )
         assert doc.status == repo.PDF_STATUS_SIGNED
         sigs, _ = _seal_status(doc.current_bytes)
         assert [s.field_name for s in sigs] == ["MyMCP-Seal", "MyMCP-Seal-2"]
@@ -192,7 +198,9 @@ class TestDirectorAndWitnessCeremony(CeremonyTestBase):
         buffer = io.BytesIO()
         writer.write(buffer)
         opened = self._open(buffer.getvalue(), filename="forged.pdf")
-        self._request_plan(opened.doc_id, director_and_witness())
+        result = self._request_plan(opened.doc_id, director_and_witness())
+        # The user hears that the claimed earlier record is being dropped.
+        assert "could not be verified" in result.guidance
         self._step(opened.doc_id, DIRECTOR)
         doc, _ = self._step(
             opened.doc_id, WITNESS, witness_address=ADDRESS, witness_present=True

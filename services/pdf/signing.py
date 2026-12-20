@@ -54,7 +54,7 @@ from services.pdf.overlay import (
 from services.pdf.repo import CeremonyUpdate, update_document
 
 SEAL_FIELD_NAME = "MyMCP-Seal"
-_AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
+AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
 
 # Stamp geometry (PDF user space, points). The name baseline sits 18pt above
 # the anchor, metadata lines below it; the footprint rect derived from these
@@ -344,73 +344,6 @@ def _stamp_content(x: float, y: float, typed_name: str, meta_lines: list[str]) -
     return b"".join(chunks)
 
 
-def _sealed_here_and_unchanged(data: bytes) -> bool:
-    """True when ``data``'s latest signature is an intact platform seal over
-    the whole file: the seal validates against this server's sealing
-    certificate and nothing was appended after it.
-    """
-    # Local imports for the same reason as apply_pades_seal: pyHanko is heavy.
-    from pyhanko.keys import load_cert_from_pemder  # noqa: PLC0415
-    from pyhanko.pdf_utils.misc import PdfError  # noqa: PLC0415
-    from pyhanko.pdf_utils.reader import PdfFileReader  # noqa: PLC0415
-    from pyhanko.sign.general import CMSExtractionError  # noqa: PLC0415
-    from pyhanko.sign.validation import (  # noqa: PLC0415
-        SignatureCoverageLevel,
-        ValidationContext,
-        validate_pdf_signature,
-    )
-    from pyhanko.sign.validation.errors import (  # noqa: PLC0415
-        SignatureValidationError,
-    )
-
-    cert_path, _ = sealing_cert_paths()
-    try:
-        sigs = PdfFileReader(io.BytesIO(data)).embedded_signatures
-        if not sigs:
-            return False
-        context = ValidationContext(
-            trust_roots=[load_cert_from_pemder(str(cert_path))],
-            allow_fetching=False,
-        )
-        status = validate_pdf_signature(sigs[-1], context)
-    except (
-        PdfError,
-        CMSExtractionError,
-        SignatureValidationError,
-        ValueError,
-        # A malformed field, such as a plain string in a signature field's
-        # /V, makes pyHanko's enumeration fail: treat it as unverified.
-        AttributeError,
-        KeyError,
-        TypeError,
-    ):
-        return False
-    return bool(
-        status.intact
-        and status.valid
-        and status.trusted
-        and status.coverage == SignatureCoverageLevel.ENTIRE_FILE
-    )
-
-
-def read_embedded_audit(data: bytes) -> dict[str, Any] | None:
-    """The audit record a previous signing here embedded in ``data``, if any.
-
-    Only trusted when the file still carries this server's intact seal over
-    the whole file: anyone can write the metadata key into an uploaded PDF,
-    and an unverified claim must never be copied into a new sealed audit.
-    """
-    reader = PdfReader(io.BytesIO(data))
-    raw = (reader.metadata or {}).get(_AUDIT_INFO_KEY)
-    if not isinstance(raw, str) or not _sealed_here_and_unchanged(data):
-        return None
-    try:
-        audit = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return audit if isinstance(audit, dict) else None
-
-
 def apply_stamp_and_audit(
     data: bytes,
     placement: SignaturePlacement,
@@ -433,7 +366,7 @@ def apply_stamp_and_audit(
         _stamp_content(x, y, typed_name, meta_lines),
     )
     target.merge_page(overlay)
-    writer.add_metadata({_AUDIT_INFO_KEY: json.dumps(info_audit, sort_keys=True)})
+    writer.add_metadata({AUDIT_INFO_KEY: json.dumps(info_audit, sort_keys=True)})
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()

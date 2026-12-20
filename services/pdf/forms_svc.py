@@ -246,17 +246,6 @@ def _awaiting_result(
     )
 
 
-def _signature_warning(names: list[str]) -> str:
-    """The disclosure owed before signing over third-party signatures."""
-    if not names:
-        return ""
-    return (
-        f" IMPORTANT: this document already carries digital signature(s) "
-        f"({', '.join(names)}) which the new signature will cryptographically "
-        "invalidate - make sure the user knows before they sign."
-    )
-
-
 def _still_awaiting(doc_id: str, user_id: str) -> PdfRequestSignatureResult:
     """Re-emit the recorded ceremony's state (idempotent re-request).
 
@@ -280,11 +269,20 @@ def _still_awaiting(doc_id: str, user_id: str) -> PdfRequestSignatureResult:
         )
     plan = plan_of(doc)
     completed = doc.signers_completed
-    # Re-emitted guidance owes the same disclosure as the first request.
-    names = (
-        inspect_pdf(doc.presign_bytes).existing_signatures if doc.presign_bytes else []
+    # Re-emitted guidance owes the same disclosures as the first request:
+    # read back from that request's audit event, not re-derived from bytes.
+    request = next(
+        (
+            e
+            for e in reversed(doc.audit or [])
+            if e.get("event") == "signature_requested"
+        ),
+        {},
     )
-    text = guidance(plan, completed) + _signature_warning(names)
+    text = guidance(plan, completed) + wording.before_signing(
+        request.get("invalidates_existing_signatures") or [],
+        bool(request.get("earlier_audit_dropped")),
+    )
     return _awaiting_result(doc_id, plan, completed, text, doc.ceremony_id)
 
 
@@ -321,10 +319,12 @@ def pdf_request_signature(
         # (and, via the enhancer, re-open the signing surface at the
         # current signer).
         return _still_awaiting(input.doc_id, input.user_id)
-    inspection, plan = open_ceremony(input, doc.current_bytes)
-    # A pypdf rewrite at signing time invalidates third-party signatures;
-    # the user must hear that BEFORE they sign, not discover it after.
-    text = guidance(plan, 0) + _signature_warning(inspection.existing_signatures)
+    opened = open_ceremony(input, doc.current_bytes)
+    plan, existing = opened.plan, opened.inspection.existing_signatures
+    # The user must hear these BEFORE they sign, not discover them after.
+    text = guidance(plan, 0) + wording.before_signing(
+        existing, opened.earlier_audit_dropped
+    )
     ceremony_id = uuid.uuid4().hex
     first = plan.entries[0].placement
     try:
@@ -345,7 +345,8 @@ def pdf_request_signature(
                     e.model_dump(mode="json", exclude={"signed"}, exclude_none=True)
                     for e in plan.entries
                 ],
-                "invalidates_existing_signatures": inspection.existing_signatures,
+                "invalidates_existing_signatures": existing,
+                "earlier_audit_dropped": opened.earlier_audit_dropped,
             },
             ceremony=CeremonyUpdate(
                 signers=plan.dump(),

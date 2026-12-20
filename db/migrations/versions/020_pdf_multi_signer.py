@@ -56,8 +56,8 @@ _AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
 _SIGNED_EVENTS = ("signer_signed", "signed")
 
 
-def _embedded_signers(pdf: bytes | None) -> list | None:
-    """The per-signer records a multi-party signing sealed into ``pdf``."""
+def _embedded_record(pdf: bytes | None) -> dict | None:
+    """The multi-party audit record a signing sealed into ``pdf``."""
     from pypdf import PdfReader  # noqa: PLC0415 - only needed for this backfill
     from pypdf.errors import PdfReadError  # noqa: PLC0415
 
@@ -70,8 +70,7 @@ def _embedded_signers(pdf: bytes | None) -> list | None:
         return None
     if not isinstance(record, dict) or record.get("ceremony") != "multi_party":
         return None
-    signers = record.get("signers")
-    return signers if isinstance(signers, list) else None
+    return record
 
 
 def _rebuilt_plan(
@@ -111,7 +110,8 @@ def _rebuilt_plan(
         or (len(specs) != len(requested) or len(specs) != len(trail))
     ):
         return None
-    if _embedded_signers(load_pdf()) != trail:
+    record = _embedded_record(load_pdf())
+    if record is None or record.get("signers") != trail:
         return None
     entries = []
     for spec, signed in zip(specs, trail, strict=True):
@@ -123,7 +123,10 @@ def _rebuilt_plan(
         keys = ("role", "label", "placement", "fields")
         entry = {k: spec.get(k) for k in keys if spec.get(k) is not None}
         entries.append({**entry, "signed": signed})
-    return {"legacy": False, "entries": entries}
+    plan: dict[str, Any] = {"legacy": False, "entries": entries}
+    if isinstance(record.get("earlier"), dict):
+        plan["earlier"] = record["earlier"]
+    return plan
 
 
 def _backfill_legacy_plans() -> None:

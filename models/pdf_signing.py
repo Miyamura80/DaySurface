@@ -13,7 +13,7 @@ Coordinates are PDF user space: origin bottom-left, points (1/72 inch).
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -259,6 +259,15 @@ class CeremonyPlan(BaseModel):
         ),
     )
 
+    earlier: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The audit a previous signing here sealed into the document, "
+            "verified once when the ceremony opened. Embedded under its own "
+            "key so countersigning does not erase the earlier evidence."
+        ),
+    )
+
     @model_validator(mode="after")
     def _legacy_is_one_plain_signer(self) -> CeremonyPlan:
         if self.legacy and (self.count != 1 or self.entries[0].role != "signer"):
@@ -362,6 +371,7 @@ class CeremonyPlan(BaseModel):
         """The same plan with every signature discarded (cancel path)."""
         return CeremonyPlan(
             legacy=self.legacy,
+            earlier=self.earlier,
             entries=[e.model_copy(update={"signed": None}) for e in self.entries],
         )
 

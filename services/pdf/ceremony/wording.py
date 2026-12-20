@@ -199,3 +199,24 @@ REOPENED_ELSEWHERE = (
     "This signing attempt ended early; the ceremony had already been "
     "cancelled elsewhere, so the document is editable again."
 )
+
+
+def before_signing(existing_signatures: list[str], earlier_audit_dropped: bool) -> str:
+    """Disclosures owed before anyone signs, appended to the guidance."""
+    text = ""
+    if existing_signatures:
+        # A pypdf rewrite at signing time invalidates third-party signatures.
+        text += (
+            f" IMPORTANT: this document already carries digital signature(s) "
+            f"({', '.join(existing_signatures)}) which the new signature will "
+            "cryptographically invalidate - make sure the user knows before "
+            "they sign."
+        )
+    if earlier_audit_dropped:
+        text += (
+            " Note: this document carries an earlier signing record that "
+            "could not be verified against this server's seal (the file was "
+            "changed after sealing, or sealed elsewhere), so it will not be "
+            "carried into the new signature's record."
+        )
+    return text

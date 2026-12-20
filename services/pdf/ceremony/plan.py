@@ -8,6 +8,8 @@ overlap.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from db.models.pdf_documents import PdfDocument
 from models.pdf_signing import (
     CeremonyPlan,
@@ -19,6 +21,7 @@ from models.pdf_signing import (
 from services import ModelFacingError
 from services.pdf.inspection import PdfInspection, inspect_pdf
 from services.pdf.overlay import unencodable_pdf_text
+from services.pdf.seal_check import read_embedded_audit
 from services.pdf.signing import (
     DEFAULT_META_LINES,
     PdfPlacementResolutionError,
@@ -170,10 +173,22 @@ def _check_stamps(plan: CeremonyPlan, data: bytes, inspection: PdfInspection) ->
                 )
 
 
-def open_ceremony(
-    request: PdfRequestSignatureInput, data: bytes
-) -> tuple[PdfInspection, CeremonyPlan]:
-    """Validate the requested plan against the document; return (inspection, plan).
+@dataclass(frozen=True)
+class OpenedCeremony:
+    """A validated plan, plus what the user must hear before anyone signs."""
+
+    inspection: PdfInspection
+    plan: CeremonyPlan
+    # The document claims an earlier signing record that could not be
+    # verified, so the new record will not carry it forward.
+    earlier_audit_dropped: bool
+
+
+def open_ceremony(request: PdfRequestSignatureInput, data: bytes) -> OpenedCeremony:
+    """Validate the requested plan against the document.
+
+    The earlier audit, if the document carries one sealed here, is verified
+    once here and stored on the plan, not re-validated at every step.
 
     Rejects witnesses with nobody to attest, shared signature fields,
     overlapping stamps and bad name/address fields. Nothing is stored.
@@ -201,6 +216,9 @@ def open_ceremony(
                 f"signers[{i}].label contains characters the stamp cannot "
                 f"render: {bad!r}. Use a Latin-script label."
             )
-    plan = CeremonyPlan.from_request(request)
+    embedded = read_embedded_audit(data)
+    plan = CeremonyPlan.from_request(request).model_copy(
+        update={"earlier": embedded.record}
+    )
     _check_stamps(plan, data, inspection)
-    return inspection, plan
+    return OpenedCeremony(inspection, plan, earlier_audit_dropped=embedded.dropped)

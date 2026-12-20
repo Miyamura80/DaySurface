@@ -13,7 +13,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import NameObject, TextStringObject
 
 from models.pdf_signing import SignaturePlacement
-from services.pdf import ceremony, repo, signing
+from services.pdf import ceremony, repo, seal_check, signing
 from services.pdf.ceremony import PdfSignatureRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_flat_pdf
 from tests.pdf_harness import PdfSigningTestBase
@@ -147,7 +147,8 @@ class TestPerformSigning(PdfSigningTestBase):
         writer.add_metadata({"/MyMCPSignatureAudit": "{}"})
         buffer = io.BytesIO()
         writer.write(buffer)
-        assert signing.read_embedded_audit(buffer.getvalue()) is None
+        embedded = seal_check.read_embedded_audit(buffer.getvalue())
+        assert embedded.claimed and embedded.record is None
         opened = self._open(buffer.getvalue())
         self._request(opened.doc_id, SignaturePlacement(page=1, x=140.0, y=300.0))
         doc, _ = self._sign(opened.doc_id)
