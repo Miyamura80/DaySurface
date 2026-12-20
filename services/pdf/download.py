@@ -4,22 +4,28 @@ The bytes never enter the model's context (FR-10); only the link does. A
 link is a capability: ``/pdf/download/<token>`` serves the document to
 whoever holds it until it expires, without a login (the person clicking it
 is usually in a browser, not an MCP client). The token is
-``base64url(payload).base64url(HMAC-SHA256)`` over the doc id, a keyed hash
-of the owner (never the user id itself: URLs land in browser history and
-proxy logs), filename, expiry AND the SHA-256 of the exported bytes - so a
-link minted for one version of a document can never serve a later edit of
-it.
+``base64url(nonce || AES-256-GCM(claims))``: the claims (doc id, a keyed hash
+of the owner, filename, expiry AND the SHA-256 of the exported bytes) are
+encrypted as well as authenticated. URLs land in browser history and in
+proxy and edge logs outside this server, so the link carries no readable
+personal data (not even the filename) after it expires; and a link minted
+for one version of a document can never serve a later edit of it.
 """
 
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime as dt
 import hashlib
 import hmac
 import json
+import os
 from typing import Any
 from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from common import global_config
 from db.models.pdf_documents import PdfDocument
@@ -35,10 +41,15 @@ class PdfDownloadLinkError(ModelFacingError):
     """The download link is malformed, forged, expired or stale."""
 
 
+_NONCE_BYTES = 12
+_AAD = b"pdf-download-link-v2"
+
+
 def _key() -> bytes:
-    # Domain-separated from every other use of the session secret.
+    # Domain-separated from every other use of the session secret; 32 bytes,
+    # so it doubles as the AES-256-GCM key.
     return hmac.new(
-        global_config.SESSION_SECRET_KEY.encode(), b"pdf-download-link-v1", "sha256"
+        global_config.SESSION_SECRET_KEY.encode(), b"pdf-download-link-v2", "sha256"
     ).digest()
 
 
@@ -58,31 +69,29 @@ def _owner_tag(user_id: str) -> str:
 def mint_token(
     *, doc_id: str, user_id: str, filename: str, data: bytes, expires: dt.datetime
 ) -> str:
-    payload = _b64(
-        json.dumps(
-            {
-                "d": doc_id,
-                "o": _owner_tag(user_id),
-                "f": filename,
-                "h": hashlib.sha256(data).hexdigest(),
-                "e": int(expires.timestamp()),
-            },
-            separators=(",", ":"),
-        ).encode()
-    )
-    sig = _b64(hmac.new(_key(), payload.encode(), "sha256").digest())
-    return f"{payload}.{sig}"
+    claims = json.dumps(
+        {
+            "d": doc_id,
+            "o": _owner_tag(user_id),
+            "f": filename,
+            "h": hashlib.sha256(data).hexdigest(),
+            "e": int(expires.timestamp()),
+        },
+        separators=(",", ":"),
+    ).encode()
+    nonce = os.urandom(_NONCE_BYTES)
+    return _b64(nonce + AESGCM(_key()).encrypt(nonce, claims, _AAD))
 
 
 def verify_token(token: str, *, now: dt.datetime | None = None) -> dict[str, Any]:
-    """The token's payload, or :class:`PdfDownloadLinkError` (never partial)."""
-    payload, _, sig = token.partition(".")
+    """The token's claims, or :class:`PdfDownloadLinkError` (never partial)."""
     try:
-        expected = hmac.new(_key(), payload.encode(), "sha256").digest()
-        if not hmac.compare_digest(expected, _unb64(sig)):
-            raise PdfDownloadLinkError("This download link is not valid.")
-        claims = json.loads(_unb64(payload))
-    except (ValueError, TypeError) as exc:
+        raw = _unb64(token)
+        if len(raw) <= _NONCE_BYTES:
+            raise ValueError("token too short")
+        nonce, sealed = raw[:_NONCE_BYTES], raw[_NONCE_BYTES:]
+        claims = json.loads(AESGCM(_key()).decrypt(nonce, sealed, _AAD))
+    except (InvalidTag, binascii.Error, ValueError, TypeError) as exc:
         raise PdfDownloadLinkError("This download link is not valid.") from exc
     now = now or dt.datetime.now(dt.UTC)
     if not isinstance(claims, dict) or int(claims.get("e", 0)) < now.timestamp():

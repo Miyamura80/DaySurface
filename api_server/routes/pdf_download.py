@@ -1,6 +1,6 @@
 """``GET /pdf/download/{token}``: serve a pdf_export download link.
 
-No login: the HMAC-signed, short-lived token IS the capability (see
+No login: the encrypted, short-lived token IS the capability (see
 ``services/pdf/download.py``). Every failure - forged, expired, stale
 bytes or swept session - answers the same 404 so a token probe learns
 nothing about which documents exist.
@@ -18,6 +18,14 @@ from services.pdf.repo import PdfDocumentNotFoundError
 router = APIRouter(tags=["pdf"])
 
 _UNSAFE_HEADER_CHARS = re.compile(r'[\x00-\x1f\x7f"\\]')
+
+# On every answer, found or not: never cache it, never send this URL (and
+# its token) on as a Referer, never index it.
+_PRIVATE = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+}
 
 
 def _content_disposition(filename: str) -> str:
@@ -43,13 +51,14 @@ def pdf_download(token: str) -> Response:
             content="This download link is invalid or has expired.",
             status_code=404,
             media_type="text/plain",
+            headers=_PRIVATE,
         )
     return Response(
         content=doc.current_bytes,
         media_type="application/pdf",
         headers={
             "Content-Disposition": _content_disposition(filename),
-            "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
+            **_PRIVATE,
         },
     )

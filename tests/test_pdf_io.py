@@ -9,7 +9,6 @@
 
 import base64
 import datetime as dt
-import json
 import socket
 import time
 from unittest.mock import patch
@@ -203,6 +202,9 @@ class TestDownloadDestination(PdfSigningTestBase):
         assert response.status_code == 200
         assert response.content.startswith(b"%PDF-")
         assert 'filename="nda-filled.pdf"' in response.headers["content-disposition"]
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert "noindex" in response.headers["x-robots-tag"]
         # An edit after export makes the old link stale.
         pdf_edit(
             PdfEditInput(
@@ -224,19 +226,32 @@ class TestDownloadDestination(PdfSigningTestBase):
         )
         client = TestClient(_app())
         assert client.get(f"/pdf/download/{token}").status_code == 404
-        payload, _, _ = token.partition(".")
-        assert client.get(f"/pdf/download/{payload}.AAAA").status_code == 404
-        assert client.get("/pdf/download/garbage").status_code == 404
-
-    def test_link_does_not_reveal_the_user_id(self):
-        opened = self._open(PDF)
-        token = self._export(opened.doc_id).download.url.rsplit("/", 1)[-1]
-        payload = token.partition(".")[0]
-        claims = json.loads(
-            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        # One flipped character anywhere fails the AES-GCM tag.
+        live = download.mint_token(
+            doc_id=opened.doc_id,
+            user_id="u1",
+            filename="a.pdf",
+            data=PDF,
+            expires=dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5),
         )
-        assert "u1" not in json.dumps(claims)
-        assert set(claims) == {"d", "o", "f", "h", "e"}
+        for i in (0, len(live) // 2, len(live) - 2):
+            flipped = live[:i] + ("A" if live[i] != "A" else "B") + live[i + 1 :]
+            with pytest.raises(download.PdfDownloadLinkError):
+                download.verify_token(flipped)
+        missing = client.get("/pdf/download/garbage")
+        assert missing.status_code == 404
+        assert missing.headers["cache-control"] == "no-store"
+        assert missing.headers["referrer-policy"] == "no-referrer"
+
+    def test_link_reveals_nothing_readable(self):
+        # URLs outlive their 15 minutes in browser history and proxy logs:
+        # no user id, document id or filename may be readable in them.
+        opened = self._open(PDF, filename="Secret Share Cert.pdf")
+        token = self._export(opened.doc_id).download.url.rsplit("/", 1)[-1]
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        for secret in (b"u1", opened.doc_id.encode(), b"Secret", b'"d"'):
+            assert secret not in raw
+        assert set(download.verify_token(token)) == {"d", "o", "f", "h", "e"}
 
     def test_link_for_another_owner_is_refused(self):
         # A validly signed link whose owner tag is not the document's owner.
