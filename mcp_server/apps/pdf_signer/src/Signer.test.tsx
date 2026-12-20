@@ -379,9 +379,11 @@ describe("Director then witness ceremony", () => {
     expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
   });
 
-  it("a refused sign whose reload was superseded leaves the newer view alone", async () => {
-    // Load 1 works; the refused sign's reload (load 2) hangs until a host
-    // hand-off starts load 3, which wins; load 2 then finishes late.
+  it.each([
+    ["sign", /Signing failed/],
+    ["cancel", /Could not cancel/],
+  ] as const)("a refused %s whose reload was superseded leaves the newer view alone", async (action, banner) => {
+    // The refused action's reload (load 2) hangs; a hand-off's load 3 wins.
     let releaseLoad2: () => void = () => {};
     const load2 = new Promise<void>((resolve) => (releaseLoad2 = resolve));
     let loads = 0;
@@ -403,11 +405,15 @@ describe("Director then witness ceremony", () => {
     await waitFor(() =>
       expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2")
     );
-    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
-      target: { value: "Eito Miyamura" },
-    });
-    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
-    fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+    if (action === "sign") {
+      fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+        target: { value: "Eito Miyamura" },
+      });
+      fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+      fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    }
     await waitFor(() => expect(loads).toBe(2));
     await act(async () => {
       app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
@@ -415,11 +421,8 @@ describe("Director then witness ceremony", () => {
     await waitFor(() =>
       expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
     );
-    await act(async () => {
-      releaseLoad2();
-      await load2;
-    });
-    expect(screen.queryByText(/Signing failed/)).toBeNull();
+    await act(() => (releaseLoad2(), load2));
+    expect(screen.queryByText(banner)).toBeNull();
     expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2");
   });
 

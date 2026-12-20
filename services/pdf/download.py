@@ -45,12 +45,19 @@ _NONCE_BYTES = 12
 _AAD = b"pdf-download-link-v2"
 
 
-def _key() -> bytes:
-    # Domain-separated from every other use of the session secret; 32 bytes,
-    # so it doubles as the AES-256-GCM key.
+def _subkey(purpose: bytes) -> bytes:
+    """A 32-byte key for one purpose, domain-separated from every other use
+    of the session secret and from each other."""
     return hmac.new(
-        global_config.SESSION_SECRET_KEY.encode(), b"pdf-download-link-v2", "sha256"
+        global_config.SESSION_SECRET_KEY.encode(),
+        b"pdf-download-link-v2:" + purpose,
+        "sha256",
     ).digest()
+
+
+def _key() -> bytes:
+    """The AES-256-GCM key for the token itself."""
+    return _subkey(b"encrypt")
 
 
 def _b64(raw: bytes) -> str:
@@ -63,7 +70,8 @@ def _unb64(text: str) -> bytes:
 
 def _owner_tag(user_id: str) -> str:
     """Opaque, keyed stand-in for the owner: binds the link without naming them."""
-    return _b64(hmac.new(_key(), b"owner:" + user_id.encode(), "sha256").digest()[:16])
+    tag = hmac.new(_subkey(b"owner"), user_id.encode(), "sha256").digest()
+    return _b64(tag[:16])
 
 
 def mint_token(

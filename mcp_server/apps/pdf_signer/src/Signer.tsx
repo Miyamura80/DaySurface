@@ -280,9 +280,16 @@ export function Signer({
       }
       setPhase("cancelled");
     } catch (err) {
-      // Most likely someone signed meanwhile: show the current state.
-      await loadDocument(doc.doc_id);
-      setError(`Could not cancel: ${err}`);
+      // Most likely someone signed meanwhile: show the current state. As
+      // after a refused sign, a host hand-off for this doc may now reload it.
+      loadedDocId.current = null;
+      const reload = await loadDocument(doc.doc_id);
+      if (reload === "loaded") {
+        setError(`Could not cancel: ${err}`);
+      } else if (reload === "failed") {
+        setError(`Could not cancel: ${err}. The document could not be reloaded.`);
+      }
+      // "superseded": a newer load owns the view; leave its state alone.
     }
   };
 
