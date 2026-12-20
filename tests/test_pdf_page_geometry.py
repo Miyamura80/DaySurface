@@ -65,3 +65,17 @@ def test_add_field_is_checked_against_the_visible_area():
     )
     with pytest.raises(PdfEditBatchError, match="visible area"):
         apply_ops(data, [off_page])
+
+
+def test_reversed_box_corners_are_normalised():
+    # pdf.js sorts each box's corners; [550, 700, 50, 100] shows (50,100)-(550,700).
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(make_flat_pdf())))
+    writer.pages[0][NameObject("/MediaBox")] = RectangleObject([612, 792, 0, 0])
+    writer.pages[0][NameObject("/CropBox")] = RectangleObject([550, 700, 50, 100])
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    data = buffer.getvalue()
+    area = inspect_pdf(data).page_sizes[0]
+    assert (area.left, area.bottom, area.width, area.height) == (50, 100, 500, 600)
+    edited = apply_ops(data, [AddTextOp(page=1, x=100.0, y=200.0, text="ok")])
+    assert edited.startswith(b"%PDF-")

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from pypdf import PageObject, PasswordType, PdfReader
 from pypdf.errors import DependencyError, PdfReadError
-from pypdf.generic import DictionaryObject
+from pypdf.generic import DictionaryObject, RectangleObject
 
 from common import global_config
 from models.pdf_forms import PdfFormField, PdfPageSize, PdfTextLine
@@ -119,20 +119,26 @@ def _has_xfa(reader: PdfReader) -> bool:
     return "/XFA" in acroform.get_object()
 
 
+def _corners(box: RectangleObject) -> tuple[float, float, float, float]:
+    """(left, bottom, right, top) of a box, whichever corners it lists first."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
 def _visible_area(index: int, page: PageObject) -> PdfPageSize:
     """The CropBox clipped to the MediaBox, as viewers (pdf.js included) show it.
 
     A page whose boxes do not overlap gets an empty area, so nothing fits.
+    A box may list its two corners in either order (pypdf keeps them as
+    written), so each is normalised before the intersection.
     """
     try:
-        media, crop = page.mediabox, page.cropbox
+        media, crop = _corners(page.mediabox), _corners(page.cropbox)
     except ValueError as exc:
         # pypdf raises ValueError for a box that is not four numbers.
         raise PdfCorruptError() from exc
-    left = max(float(media.left), float(crop.left))
-    bottom = max(float(media.bottom), float(crop.bottom))
-    right = min(float(media.right), float(crop.right))
-    top = min(float(media.top), float(crop.top))
+    left, bottom = max(media[0], crop[0]), max(media[1], crop[1])
+    right, top = min(media[2], crop[2]), min(media[3], crop[3])
     return PdfPageSize(
         page=index + 1,
         left=left,
