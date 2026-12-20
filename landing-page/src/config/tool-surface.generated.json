@@ -101,7 +101,7 @@
   },
   {
     "name": "pdf_edit",
-    "description": "Apply a batch of edits to an open PDF document session. Ops: {op:'set_field', name, value} fills an AcroForm field (checkbox/radio/choice values must match the field's options); {op:'add_text', page, x, y, text, font_size?} stamps a text overlay onto a flat PDF at PDF user-space coordinates (origin bottom-left, points); {op:'add_field', kind:'text'|'signature'|'date', name, page, x, y, width, height} creates an empty field on a flat PDF (e.g. a signature field for pdf_request_signature). The batch is atomic: any invalid op rejects the whole batch and the document is unchanged. Pass render_pages (1-based) to get PNG renders back for verifying placement. Rejected once a signature has been requested or the document is signed."
+    "description": "Apply a batch of edits to an open PDF document session. Ops: {op:'set_field', name, value} fills an AcroForm field (checkbox/radio/choice values must match the field's options); {op:'add_text', page, x, y, text, font_size?} stamps a text overlay onto a flat PDF at PDF user-space coordinates (points, inside the page's visible area from pdf_open's page_sizes: left/bottom plus width/height); {op:'add_field', kind:'text'|'signature'|'date', name, page, x, y, width, height} creates an empty field on a flat PDF (e.g. a signature field for pdf_request_signature). The batch is atomic: any invalid op rejects the whole batch and the document is unchanged. Pass render_pages (1-based) to get PNG renders back for verifying placement. Rejected once a signature has been requested or the document is signed."
   },
   {
     "name": "pdf_export",

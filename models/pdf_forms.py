@@ -195,9 +195,36 @@ class PdfTextLine(BaseModel):
 
 
 class PdfPageSize(BaseModel):
+    """A page's visible area: its CropBox clipped to its MediaBox.
+
+    Coordinates for add_text, add_field and signature placements are absolute
+    PDF points, so a page whose box does not start at (0, 0) needs
+    ``left``/``bottom``: (left, bottom) is the visible bottom-left corner.
+    """
+
     page: int = Field(description="1-based page number")
-    width: float
-    height: float
+    width: float = Field(description="Visible width in points (right - left)")
+    height: float = Field(description="Visible height in points (top - bottom)")
+    left: float = Field(default=0.0, description="x of the visible area's left edge")
+    bottom: float = Field(
+        default=0.0, description="y of the visible area's bottom edge"
+    )
+
+    @property
+    def right(self) -> float:
+        return self.left + self.width
+
+    @property
+    def top(self) -> float:
+        return self.bottom + self.height
+
+    def contains(self, x: float, y: float) -> bool:
+        """Whether the point (x, y) lies on the visible area."""
+        return self.left <= x <= self.right and self.bottom <= y <= self.top
+
+    def describe(self) -> str:
+        """The area for error messages, e.g. '(0, 0) to (612, 792)'."""
+        return f"({self.left:g}, {self.bottom:g}) to ({self.right:g}, {self.top:g})"
 
 
 class PdfPageImage(BaseModel):

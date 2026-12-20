@@ -25,6 +25,7 @@ from pypdf.generic import (
     FloatObject,
     NameObject,
     NumberObject,
+    RectangleObject,
     TextStringObject,
 )
 
@@ -103,16 +104,13 @@ def _validate_add_field(
         return f"a field named {op.name!r} already exists"
     if op.page > len(page_sizes):
         return f"page {op.page} out of range (document has {len(page_sizes)} pages)"
-    size = page_sizes[op.page - 1]
-    if (
-        op.x < 0
-        or op.y < 0
-        or op.x + op.width > size.width
-        or op.y + op.height > size.height
+    area = page_sizes[op.page - 1]
+    if not (
+        area.contains(op.x, op.y) and area.contains(op.x + op.width, op.y + op.height)
     ):
         return (
             f"field rectangle ({op.x}, {op.y}, {op.width} x {op.height}) is not "
-            f"inside page {op.page} ({size.width} x {size.height} pt)"
+            f"inside page {op.page}'s visible area {area.describe()}"
         )
     return None
 
@@ -149,6 +147,12 @@ def _validate_ops(
             taken.add(op.name)
         elif op.page > page_count:
             problem = f"page {op.page} out of range (document has {page_count} pages)"
+        elif not (area := page_sizes[op.page - 1]).contains(op.x, op.y):
+            # Off the visible area the text would be clipped or never shown.
+            problem = (
+                f"text anchor ({op.x}, {op.y}) is outside page {op.page}'s "
+                f"visible area {area.describe()}"
+            )
         elif bad := unencodable_pdf_text(op.text):
             # Overlays draw with standard-14 Helvetica (Latin-1 only);
             # letting these through would silently render '?' on the page.
@@ -165,16 +169,14 @@ def _validate_ops(
     return errors
 
 
-def _overlay_page(width: float, height: float, items: list[AddTextOp]):
+def _overlay_page(box: RectangleObject, items: list[AddTextOp]):
     """Build a single page whose content stream draws the given text items."""
     chunks = [
         b"BT /PdfEditF1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n"
         % (item.font_size, item.x, item.y, escape_pdf_text(item.text))
         for item in items
     ]
-    return build_text_overlay_page(
-        width, height, {"/PdfEditF1": "/Helvetica"}, b"".join(chunks)
-    )
+    return build_text_overlay_page(box, {"/PdfEditF1": "/Helvetica"}, b"".join(chunks))
 
 
 def _apply_field_values(
@@ -301,9 +303,7 @@ def apply_ops(data: bytes, ops: list[PdfEditOp]) -> bytes:
             overlays.setdefault(op.page, []).append(op)
     for page_no, items in overlays.items():
         target = writer.pages[page_no - 1]
-        overlay = _overlay_page(
-            float(target.mediabox.width), float(target.mediabox.height), items
-        )
+        overlay = _overlay_page(target.mediabox, items)
         target.merge_page(overlay)
 
     buffer = io.BytesIO()

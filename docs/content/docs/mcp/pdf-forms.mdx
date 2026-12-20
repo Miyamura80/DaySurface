@@ -43,8 +43,10 @@ use.) Page renders
 (`render_pages`) travel as PNG images so vision-capable hosts can verify
 placement visually.
 
-Coordinates everywhere are **PDF user space**: origin at the page's
-bottom-left corner, units in points (1/72 inch).
+Coordinates everywhere are **PDF user space**, in points (1/72 inch). Each
+entry in `page_sizes` gives the page's visible area: its bottom-left corner
+(`left`, `bottom`, usually `0, 0`) plus `width` and `height`. `add_text`,
+`add_field` and signature placements must fall inside that area.
 
 ## Document lifecycle
 

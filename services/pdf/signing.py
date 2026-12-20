@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject, RectangleObject
 
 from common import global_config
 from common.global_config import root_dir
@@ -429,15 +428,10 @@ def apply_stamp_and_audit(
     writer = PdfWriter(clone_from=reader)
     target = writer.pages[min(page_no, len(writer.pages)) - 1]
     overlay = build_text_overlay_page(
-        float(target.mediabox.width),
-        float(target.mediabox.height),
+        target.mediabox,
         {"/MyMCPSigF1": "/Helvetica-Oblique", "/MyMCPSigF2": "/Helvetica"},
         _stamp_content(x, y, typed_name, meta_lines),
     )
-    # Placements use absolute coordinates: give the overlay the target's own
-    # box (origin included), or a page whose box does not start at (0, 0)
-    # would clip part or all of the stamp when merged.
-    overlay[NameObject("/MediaBox")] = RectangleObject(target.mediabox)
     target.merge_page(overlay)
     writer.add_metadata({_AUDIT_INFO_KEY: json.dumps(info_audit, sort_keys=True)})
     buffer = io.BytesIO()

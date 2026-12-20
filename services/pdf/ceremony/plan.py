@@ -17,7 +17,7 @@ from models.pdf_signing import (
     SignerSpec,
 )
 from services import ModelFacingError
-from services.pdf.inspection import PdfInspection, inspect_pdf, page_bounds
+from services.pdf.inspection import PdfInspection, inspect_pdf
 from services.pdf.overlay import unencodable_pdf_text
 from services.pdf.signing import (
     DEFAULT_META_LINES,
@@ -77,11 +77,7 @@ def stamp_rect_for(data: bytes, entry: PlanEntry) -> tuple[int, list[float]]:
 # ---------------------------------------------------------------------------
 
 
-def _check_placement(
-    placement: SignaturePlacement,
-    inspection: PdfInspection,
-    bounds: list[tuple[float, float, float, float]],
-) -> None:
+def _check_placement(placement: SignaturePlacement, inspection: PdfInspection) -> None:
     """Document-dependent placement checks.
 
     The shape half (field_name XOR complete page/x/y) is enforced by
@@ -116,12 +112,11 @@ def _check_placement(
     elif placement.x is not None and placement.y is not None:
         # Anchor must be on the page: an off-page stamp would lock the
         # ceremony onto a signature the user can never see.
-        left, bottom, right, top = bounds[(placement.page or 1) - 1]
-        if not (left <= placement.x <= right and bottom <= placement.y <= top):
+        area = inspection.page_sizes[(placement.page or 1) - 1]
+        if not area.contains(placement.x, placement.y):
             raise PdfSignatureRequestError(
                 f"placement ({placement.x}, {placement.y}) is outside page "
-                f"{placement.page or 1}'s visible area ({left:g}, {bottom:g}) to "
-                f"({right:g}, {top:g})."
+                f"{placement.page or 1}'s visible area {area.describe()}."
             )
 
 
@@ -148,9 +143,7 @@ def _check_signer_fields(specs: list[SignerSpec], inspection: PdfInspection) -> 
             used.add(name)
 
 
-def _check_stamps(
-    plan: CeremonyPlan, data: bytes, bounds: list[tuple[float, float, float, float]]
-) -> None:
+def _check_stamps(plan: CeremonyPlan, data: bytes, inspection: PdfInspection) -> None:
     """Every stamp fits: coordinate stamps wholly on their page, none overlapping.
 
     The anchor check in ``_check_placement`` is not enough: the stamp extends
@@ -160,14 +153,13 @@ def _check_stamps(
     rects = [stamp_rect_for(data, entry) for entry in plan.entries]
     for i, (page_i, rect_i) in enumerate(rects):
         if not plan.entries[i].placement.is_field_based():
-            left, bottom, right, top = bounds[page_i - 1]
+            area = inspection.page_sizes[page_i - 1]
             x0, y0, x1, y1 = rect_i
-            if x0 < left or y0 < bottom or x1 > right or y1 > top:
+            if not (area.contains(x0, y0) and area.contains(x1, y1)):
                 raise PdfSignatureRequestError(
                     f"signers[{i}]'s stamp ({x1 - x0:.0f} x {y1 - y0:.0f} pt from "
                     f"its anchor) would run off page {page_i}'s visible area "
-                    f"({left:g}, {bottom:g}) to ({right:g}, {top:g}); move it "
-                    "further from the edge."
+                    f"{area.describe()}; move it further from the edge."
                 )
         for j in range(i):
             page_j, rect_j = rects[j]
@@ -188,9 +180,8 @@ def open_ceremony(
     """
     specs = request.signer_plan()
     inspection = inspect_pdf(data, include_text_layout=False)
-    bounds = page_bounds(data)
     for i, spec in enumerate(specs):
-        _check_placement(spec.placement, inspection, bounds)
+        _check_placement(spec.placement, inspection)
         if spec.role == "witness" and not any(s.role != "witness" for s in specs[:i]):
             raise PdfSignatureRequestError(
                 f"signers[{i}] is a witness but no signer before it is not a "
@@ -211,5 +202,5 @@ def open_ceremony(
                 f"render: {bad!r}. Use a Latin-script label."
             )
     plan = CeremonyPlan.from_request(request)
-    _check_stamps(plan, data, bounds)
+    _check_stamps(plan, data, inspection)
     return inspection, plan

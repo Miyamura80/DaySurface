@@ -137,11 +137,9 @@ class TestPlanStampsMustFit(CeremonyTestBase):
         )
         buffer = io.BytesIO()
         writer.write(buffer)
-        doc_id = self._open(buffer.getvalue()).doc_id
+        # Caught when the PDF is opened, before any signature is requested.
         with pytest.raises(PdfCorruptError):
-            self._request_plan(
-                doc_id, [SignerSpec(role="signer", placement=_at(1, 100, 300))]
-            )
+            self._open(buffer.getvalue())
 
     def test_stamp_on_a_negative_origin_page_is_drawn(self):
         # MediaBox from x=-300: a stamp at x=-250 must be drawn, not clipped.

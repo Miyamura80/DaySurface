@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass, field
 
-from pypdf import PasswordType, PdfReader
+from pypdf import PageObject, PasswordType, PdfReader
 from pypdf.errors import DependencyError, PdfReadError
 from pypdf.generic import DictionaryObject
 
@@ -119,30 +119,27 @@ def _has_xfa(reader: PdfReader) -> bool:
     return "/XFA" in acroform.get_object()
 
 
-def page_bounds(data: bytes) -> list[tuple[float, float, float, float]]:
-    """Each page's visible area in absolute PDF coordinates.
+def _visible_area(index: int, page: PageObject) -> PdfPageSize:
+    """The CropBox clipped to the MediaBox, as viewers (pdf.js included) show it.
 
-    That is the CropBox clipped to the MediaBox, as viewers (pdf.js included)
-    show it. Placements use absolute coordinates, and a page's origin need not
-    be (0, 0), so a width/height check alone misjudges offset pages. A page
-    whose boxes do not overlap gets an empty area, so nothing fits on it.
+    A page whose boxes do not overlap gets an empty area, so nothing fits.
     """
     try:
-        reader = PdfReader(io.BytesIO(data))
-        _ensure_decrypted(reader)
-        bounds = []
-        for p in reader.pages:
-            media, crop = p.mediabox, p.cropbox
-            left = max(float(media.left), float(crop.left))
-            bottom = max(float(media.bottom), float(crop.bottom))
-            right = min(float(media.right), float(crop.right))
-            top = min(float(media.top), float(crop.top))
-            bounds.append((left, bottom, max(left, right), max(bottom, top)))
-    except (PdfReadError, ValueError, TypeError) as exc:
-        # pypdf raises ValueError for a box that is not four numbers; keep
-        # the same corrupt-PDF contract inspect_pdf gives for bad structure.
+        media, crop = page.mediabox, page.cropbox
+    except ValueError as exc:
+        # pypdf raises ValueError for a box that is not four numbers.
         raise PdfCorruptError() from exc
-    return bounds
+    left = max(float(media.left), float(crop.left))
+    bottom = max(float(media.bottom), float(crop.bottom))
+    right = min(float(media.right), float(crop.right))
+    top = min(float(media.top), float(crop.top))
+    return PdfPageSize(
+        page=index + 1,
+        left=left,
+        bottom=bottom,
+        width=max(0.0, right - left),
+        height=max(0.0, top - bottom),
+    )
 
 
 def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspection:
@@ -151,14 +148,7 @@ def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspecti
     try:
         reader = PdfReader(io.BytesIO(data))
         _ensure_decrypted(reader)
-        page_sizes = [
-            PdfPageSize(
-                page=i + 1,
-                width=float(p.mediabox.width),
-                height=float(p.mediabox.height),
-            )
-            for i, p in enumerate(reader.pages)
-        ]
+        page_sizes = [_visible_area(i, p) for i, p in enumerate(reader.pages)]
         fields = _collect_fields(reader)
         inspection = PdfInspection(
             page_count=len(reader.pages),
