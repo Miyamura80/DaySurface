@@ -183,7 +183,12 @@ class TestPerformSigning(PdfSigningTestBase):
         info[NameObject("/MyMCPSignatureAudit")] = ref
         buffer = io.BytesIO()
         writer.write(buffer)
-        damaged = buffer.getvalue().replace(b"(AUDITBODY)", b"<<<<[[[[ ")
+        good = buffer.getvalue()
+        assert good.count(b"(AUDITBODY)") == 1
+        # Same length, so every cross-reference offset stays valid and only
+        # the audit object itself is broken.
+        damaged = good.replace(b"(AUDITBODY)", b"<<<<[[[[[[[")
+        assert len(damaged) == len(good)
         embedded = seal_check.read_embedded_audit(damaged)
         assert embedded.claimed and embedded.dropped
 
