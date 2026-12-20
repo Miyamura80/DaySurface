@@ -16,12 +16,11 @@ from models.pdf_forms import (
     PdfEditInput,
     SetFieldOp,
 )
-from services import pdf_documents_repo as repo
-from services import pdf_forms_svc
-from services.pdf_edit_engine import PdfEditBatchError
-from services.pdf_forms_svc import PdfDocumentLockedError, PdfEditSignedSourceError
-from services.pdf_inspect import PdfEncryptedError, PdfNotAPdfError, inspect_pdf
-from services.pdf_render import PdfRenderRequestError
+from services.pdf import forms_svc, repo
+from services.pdf.edit_engine import PdfEditBatchError
+from services.pdf.forms_svc import PdfDocumentLockedError, PdfEditSignedSourceError
+from services.pdf.inspection import PdfEncryptedError, PdfNotAPdfError, inspect_pdf
+from services.pdf.render import PdfRenderRequestError
 from tests.pdf_fixtures import make_acroform_pdf, make_encrypted_pdf, make_flat_pdf
 from tests.pdf_harness import PdfServiceTestBase
 
@@ -127,7 +126,7 @@ class TestPdfOpen(PdfServiceTestBase):
 
 class TestPdfEdit(PdfServiceTestBase):
     def _edit(self, doc_id: str, ops, **kwargs):
-        return pdf_forms_svc.pdf_edit(
+        return forms_svc.pdf_edit(
             PdfEditInput(user_id="u1", doc_id=doc_id, ops=ops, **kwargs)
         )
 

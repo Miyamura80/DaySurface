@@ -4870,7 +4870,7 @@
           "signed"
         ],
         "title": "PdfDocStatus",
-        "description": "The document-session state machine's states (single source of truth).\n\nTransitions are owned by ``services/pdf_documents_repo.py``:\nopen -> awaiting_signature -> signed (terminal), with\nawaiting_signature -> open as the user-cancel path."
+        "description": "The document-session state machine's states (single source of truth).\n\nTransitions are owned by ``services/pdf/repo.py``:\nopen -> awaiting_signature -> signed (terminal), with\nawaiting_signature -> open as the user-cancel path."
       },
       "PdfEditInput": {
         "properties": {

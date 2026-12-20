@@ -4,7 +4,8 @@ The PDF core never imports Gmail (or any provider) modules. Instead it
 declares two ports here - source resolution (``pdf_open``) and export
 delivery (``pdf_export``) - and adapters register themselves per ``type``
 discriminator at import time. ``services/pdf_gmail_bridge.py`` is the only
-module wiring the Gmail side in; extracting the PDF domain as a standalone
+module wiring the Gmail side in (provider-free adapters - upload, url,
+download - live in ``services/pdf/``); extracting the PDF domain as a standalone
 add-on later means swapping that one adapter module.
 
 ``services.discover_services()`` imports every ``services.*`` module, so all
@@ -28,11 +29,19 @@ class ResolvedPdfSource:
     data: bytes
 
 
+@dataclass(frozen=True)
+class ExportContext:
+    """What a destination may need to know about the exported session."""
+
+    doc_id: str
+    original_filename: str
+
+
 # Adapters receive (user_id, source_model) and return the fetched bytes.
 SourceResolver = Callable[[str, Any], ResolvedPdfSource]
-# Adapters receive (user_id, destination_model, filename, data) and report
-# back what was delivered where (destination-neutral shape).
-DestinationHandler = Callable[[str, Any, str, bytes], PdfDelivery]
+# Adapters receive (user_id, destination_model, filename, data, context) and
+# report back what was delivered where (destination-neutral shape).
+DestinationHandler = Callable[[str, Any, str, bytes, ExportContext], PdfDelivery]
 
 _source_resolvers: dict[str, SourceResolver] = {}
 _destination_handlers: dict[str, DestinationHandler] = {}
@@ -64,11 +73,15 @@ def resolve_source(user_id: str, source: Any) -> ResolvedPdfSource:
 
 
 def deliver_to_destination(
-    user_id: str, destination: Any, filename: str, data: bytes
+    user_id: str,
+    destination: Any,
+    filename: str,
+    data: bytes,
+    context: ExportContext,
 ) -> PdfDelivery:
     handler = _destination_handlers.get(destination.type)
     if handler is None:
         raise PdfPortNotRegisteredError(
             f"No destination handler registered for type {destination.type!r}."
         )
-    return handler(user_id, destination, filename, data)
+    return handler(user_id, destination, filename, data, context)

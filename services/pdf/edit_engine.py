@@ -16,17 +16,36 @@ annotation appearances are viewer-dependent.
 from __future__ import annotations
 
 import io
+from typing import Any
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (
+    ArrayObject,
+    DictionaryObject,
+    FloatObject,
+    NameObject,
+    NumberObject,
+    RectangleObject,
+    TextStringObject,
+)
 
-from models.pdf_forms import AddTextOp, PdfEditOp, PdfFormField, SetFieldOp
+from models.pdf_forms import (
+    AddFieldOp,
+    AddTextOp,
+    PdfEditOp,
+    PdfFormField,
+    PdfPageSize,
+    SetFieldOp,
+)
 from services import ModelFacingError
-from services.pdf_inspect import _qualified_name, inspect_pdf
-from services.pdf_overlay import (
+from services.pdf.inspection import _qualified_name, inspect_pdf
+from services.pdf.overlay import (
     build_text_overlay_page,
     escape_pdf_text,
     unencodable_pdf_text,
 )
+
+_FIELD_DA = "/Helv 10 Tf 0 g"
 
 
 class PdfEditBatchError(ModelFacingError):
@@ -78,17 +97,62 @@ def _validate_set_field(
     return None
 
 
+def _validate_add_field(
+    op: AddFieldOp, taken: set[str], page_sizes: list[PdfPageSize]
+) -> str | None:
+    if op.name in taken:
+        return f"a field named {op.name!r} already exists"
+    if op.page > len(page_sizes):
+        return f"page {op.page} out of range (document has {len(page_sizes)} pages)"
+    area = page_sizes[op.page - 1]
+    if not (
+        area.contains(op.x, op.y) and area.contains(op.x + op.width, op.y + op.height)
+    ):
+        return (
+            f"field rectangle ({op.x}, {op.y}, {op.width} x {op.height}) is not "
+            f"inside page {op.page}'s visible area {area.describe()}"
+        )
+    return None
+
+
+def _with_new_fields(
+    ops: list[PdfEditOp], fields_by_name: dict[str, PdfFormField]
+) -> dict[str, PdfFormField]:
+    """Field inventory as set_field will see it once add_field ops apply."""
+    out = dict(fields_by_name)
+    for op in ops:
+        if isinstance(op, AddFieldOp) and op.name not in out:
+            out[op.name] = PdfFormField(
+                name=op.name,
+                field_type="signature" if op.kind == "signature" else "text",
+                page=op.page,
+            )
+    return out
+
+
 def _validate_ops(
     ops: list[PdfEditOp],
     fields_by_name: dict[str, PdfFormField],
-    page_count: int,
+    page_sizes: list[PdfPageSize],
 ) -> list[dict]:
     errors: list[dict] = []
+    page_count = len(page_sizes)
+    taken = set(fields_by_name)
+    after_adds = _with_new_fields(ops, fields_by_name)
     for index, op in enumerate(ops):
         if isinstance(op, SetFieldOp):
-            problem = _validate_set_field(op, fields_by_name)
+            problem = _validate_set_field(op, after_adds)
+        elif isinstance(op, AddFieldOp):
+            problem = _validate_add_field(op, taken, page_sizes)
+            taken.add(op.name)
         elif op.page > page_count:
             problem = f"page {op.page} out of range (document has {page_count} pages)"
+        elif not (area := page_sizes[op.page - 1]).contains(op.x, op.y):
+            # Off the visible area the text would be clipped or never shown.
+            problem = (
+                f"text anchor ({op.x}, {op.y}) is outside page {op.page}'s "
+                f"visible area {area.describe()}"
+            )
         elif bad := unencodable_pdf_text(op.text):
             # Overlays draw with standard-14 Helvetica (Latin-1 only);
             # letting these through would silently render '?' on the page.
@@ -105,16 +169,14 @@ def _validate_ops(
     return errors
 
 
-def _overlay_page(width: float, height: float, items: list[AddTextOp]):
+def _overlay_page(box: RectangleObject, items: list[AddTextOp]):
     """Build a single page whose content stream draws the given text items."""
     chunks = [
         b"BT /PdfEditF1 %.2f Tf %.2f %.2f Td (%s) Tj ET\n"
         % (item.font_size, item.x, item.y, escape_pdf_text(item.text))
         for item in items
     ]
-    return build_text_overlay_page(
-        width, height, {"/PdfEditF1": "/Helvetica"}, b"".join(chunks)
-    )
+    return build_text_overlay_page(box, {"/PdfEditF1": "/Helvetica"}, b"".join(chunks))
 
 
 def _apply_field_values(
@@ -153,18 +215,86 @@ def _apply_field_values(
             )
 
 
+def _dict_child(parent: DictionaryObject, key: str) -> DictionaryObject:
+    """``parent[key]`` as a dictionary, created empty when absent."""
+    value = parent.get(key)
+    child = value.get_object() if value is not None else None
+    if not isinstance(child, DictionaryObject):
+        child = DictionaryObject()
+        parent[NameObject(key)] = child
+    return child
+
+
+def _acroform(writer: PdfWriter) -> tuple[DictionaryObject, ArrayObject]:
+    """The AcroForm (created with a Helvetica default if absent) + its /Fields."""
+    form = _dict_child(writer.root_object, "/AcroForm")
+    fields = form.get("/Fields")
+    fields = fields.get_object() if fields is not None else None
+    if not isinstance(fields, ArrayObject):
+        fields = ArrayObject()
+        form[NameObject("/Fields")] = fields
+    if "/DA" not in form:
+        form[NameObject("/DA")] = TextStringObject(_FIELD_DA)
+    fonts = _dict_child(_dict_child(form, "/DR"), "/Font")
+    if "/Helv" not in fonts:
+        fonts[NameObject("/Helv")] = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+            }
+        )
+    return form, fields
+
+
+def _add_fields(writer: PdfWriter, ops: list[PdfEditOp]) -> None:
+    """Create each add_field op as a widget annotation + AcroForm field."""
+    adds = [op for op in ops if isinstance(op, AddFieldOp)]
+    if not adds:
+        return
+    _, fields = _acroform(writer)
+    for op in adds:
+        rect = [op.x, op.y, op.x + op.width, op.y + op.height]
+        widget: dict[str, Any] = {
+            "/Type": NameObject("/Annot"),
+            "/Subtype": NameObject("/Widget"),
+            "/FT": NameObject("/Sig" if op.kind == "signature" else "/Tx"),
+            "/T": TextStringObject(op.name),
+            "/Rect": ArrayObject([FloatObject(v) for v in rect]),
+            "/F": NumberObject(4),  # print
+        }
+        if op.kind != "signature":
+            widget["/DA"] = TextStringObject(_FIELD_DA)
+        if op.kind == "date":
+            widget["/TU"] = TextStringObject("Date")
+        annot = writer.add_annotation(op.page - 1, widget)
+        page = writer.pages[op.page - 1]
+        if page.indirect_reference is not None:
+            annot[NameObject("/P")] = page.indirect_reference
+        if annot.indirect_reference is not None:
+            fields.append(annot.indirect_reference)
+    # Viewers render the new (appearance-less) text fields themselves.
+    writer.set_need_appearances_writer(True)
+
+
 def apply_ops(data: bytes, ops: list[PdfEditOp]) -> bytes:
-    """Validate the whole batch, then apply it; returns the new bytes."""
+    """Validate the whole batch, then apply it; returns the new bytes.
+
+    add_field ops apply first, so a set_field in the same batch can fill a
+    field the batch creates.
+    """
     inspection = inspect_pdf(data, include_text_layout=False)
     fields_by_name = {f.name: f for f in inspection.fields}
-    errors = _validate_ops(ops, fields_by_name, inspection.page_count)
+    errors = _validate_ops(ops, fields_by_name, inspection.page_sizes)
     if errors:
         raise PdfEditBatchError(errors)
 
     reader = PdfReader(io.BytesIO(data))
     writer = PdfWriter(clone_from=reader)
 
-    _apply_field_values(writer, ops, fields_by_name)
+    _add_fields(writer, ops)
+    _apply_field_values(writer, ops, _with_new_fields(ops, fields_by_name))
 
     # Text overlays, grouped per page into one merged content stream each.
     overlays: dict[int, list[AddTextOp]] = {}
@@ -173,9 +303,7 @@ def apply_ops(data: bytes, ops: list[PdfEditOp]) -> bytes:
             overlays.setdefault(op.page, []).append(op)
     for page_no, items in overlays.items():
         target = writer.pages[page_no - 1]
-        overlay = _overlay_page(
-            float(target.mediabox.width), float(target.mediabox.height), items
-        )
+        overlay = _overlay_page(target.mediabox, items)
         target.merge_page(overlay)
 
     buffer = io.BytesIO()

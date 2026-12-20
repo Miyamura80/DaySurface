@@ -82,8 +82,8 @@ The PDF domain must not know about Gmail except through one bridge module:
 
 ```
  models/pdf_forms.py           ─┐
- services/pdf_forms_svc.py      │  PDF core: bytes in → bytes out.
- services/pdf_signing.py        │  NO imports of services.gmail_* or
+ services/pdf/forms_svc.py      │  PDF core: bytes in → bytes out.
+ services/pdf/signing.py        │  NO imports of services.gmail_* or
  mcp_server/apps/pdf_signer/    │  models.gmail. Sources/destinations are
  mcp_server/app_tools/pdf_signer.py │ abstract (`PdfSource`, `PdfDestination`).
  mcp_server/enhancers/pdf_*.py ─┘
@@ -278,7 +278,7 @@ prevented from coupling to Gmail, and the feature documented.
 
 **Acceptance Criteria:**
 - [ ] `.importlinter` forbidden contract: PDF core modules
-      (`services.pdf_forms_svc`, `services.pdf_signing`,
+      (`services.pdf.forms_svc`, `services.pdf.signing`,
       `models.pdf_forms`, `mcp_server.app_tools.pdf_signer`,
       `mcp_server.enhancers.pdf_forms`) may not import `services.gmail_*`,
       `services.pdf_gmail_bridge`, or `models.gmail`; `make import_lint`

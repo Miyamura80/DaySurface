@@ -786,11 +786,11 @@ def _walk_parts(part: dict[str, Any], out: dict[str, Any]) -> None:
         )
     elif filename and (body.get("attachmentId") or body.get("size")):
         raw_data = body.get("data")
-        b64_data = (
-            _b64url_to_std(raw_data)
-            if raw_data and mime_type.startswith("image/")
-            else None
-        )
+        # Keep inline bytes for images (previews) and for any part Gmail sent
+        # without an attachmentId: those bytes are the only copy, and a draft
+        # rebuild that cannot fetch them would silently drop the file.
+        keep = mime_type.startswith("image/") or not body.get("attachmentId")
+        b64_data = _b64url_to_std(raw_data) if raw_data and keep else None
         out["attachments"].append(
             {
                 "filename": filename or None,

@@ -16,7 +16,12 @@ from __future__ import annotations
 import io
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    RectangleObject,
+)
 
 
 def unencodable_pdf_text(text: str) -> str:
@@ -69,19 +74,22 @@ def type1_font(writer: PdfWriter, base_font: str):
 
 
 def build_text_overlay_page(
-    width: float,
-    height: float,
+    box: RectangleObject,
     fonts: dict[str, str],
     content: bytes,
 ):
     """Build a single page drawing ``content`` with the given font resources.
 
+    ``box`` is the target page's MediaBox, origin included: content uses
+    absolute coordinates, and merging clips to the overlay's box, so a page
+    whose box does not start at (0, 0) would otherwise lose part of it.
     ``fonts`` maps resource names to standard-14 base fonts, e.g.
     ``{"/F1": "/Helvetica"}``; ``content`` is a raw content stream referencing
     those names. The returned page is merge_page()-ready.
     """
     writer = PdfWriter()
-    page = writer.add_blank_page(width=width, height=height)
+    page = writer.add_blank_page(width=float(box.width), height=float(box.height))
+    page[NameObject("/MediaBox")] = RectangleObject(box)
     page[NameObject("/Resources")] = DictionaryObject(
         {
             NameObject("/Font"): DictionaryObject(

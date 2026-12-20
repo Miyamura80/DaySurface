@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from db.base import Base
 from db.models.pdf_documents import PdfDocument
 from models.pdf_forms import AddTextOp
-from services.pdf_edit_engine import apply_ops
+from services.pdf.edit_engine import apply_ops
 from tests.pdf_fixtures import make_flat_pdf
 
 DOC_ID = "e2e-nda-doc"

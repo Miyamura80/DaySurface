@@ -11,9 +11,9 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass, field
 
-from pypdf import PasswordType, PdfReader
+from pypdf import PageObject, PasswordType, PdfReader
 from pypdf.errors import DependencyError, PdfReadError
-from pypdf.generic import DictionaryObject
+from pypdf.generic import DictionaryObject, RectangleObject
 
 from common import global_config
 from models.pdf_forms import PdfFormField, PdfPageSize, PdfTextLine
@@ -119,20 +119,42 @@ def _has_xfa(reader: PdfReader) -> bool:
     return "/XFA" in acroform.get_object()
 
 
+def _corners(box: RectangleObject) -> tuple[float, float, float, float]:
+    """(left, bottom, right, top) of a box, whichever corners it lists first."""
+    x1, y1, x2, y2 = (float(v) for v in box)
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
+def _visible_area(index: int, page: PageObject) -> PdfPageSize:
+    """The CropBox clipped to the MediaBox, as viewers (pdf.js included) show it.
+
+    A page whose boxes do not overlap gets an empty area, so nothing fits.
+    A box may list its two corners in either order (pypdf keeps them as
+    written), so each is normalised before the intersection.
+    """
+    try:
+        media, crop = _corners(page.mediabox), _corners(page.cropbox)
+    except ValueError as exc:
+        # pypdf raises ValueError for a box that is not four numbers.
+        raise PdfCorruptError() from exc
+    left, bottom = max(media[0], crop[0]), max(media[1], crop[1])
+    right, top = min(media[2], crop[2]), min(media[3], crop[3])
+    return PdfPageSize(
+        page=index + 1,
+        left=left,
+        bottom=bottom,
+        width=max(0.0, right - left),
+        height=max(0.0, top - bottom),
+    )
+
+
 def inspect_pdf(data: bytes, *, include_text_layout: bool = True) -> PdfInspection:
     """Read a PDF's geometry, AcroForm inventory and (for flat PDFs) text layout."""
     ensure_pdf_magic(data)
     try:
         reader = PdfReader(io.BytesIO(data))
         _ensure_decrypted(reader)
-        page_sizes = [
-            PdfPageSize(
-                page=i + 1,
-                width=float(p.mediabox.width),
-                height=float(p.mediabox.height),
-            )
-            for i, p in enumerate(reader.pages)
-        ]
+        page_sizes = [_visible_area(i, p) for i, p in enumerate(reader.pages)]
         fields = _collect_fields(reader)
         inspection = PdfInspection(
             page_count=len(reader.pages),

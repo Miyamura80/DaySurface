@@ -2,11 +2,17 @@
 // to keep components under the repo's 500-line file cap).
 import type React from "react";
 
+const NARROW =
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(max-width: 600px)").matches;
+
 export const styles: Record<string, React.CSSProperties> = {
   shell: {
     display: "flex",
     flexDirection: "column",
-    height: "100vh",
+    // No viewport height: ext-apps reports the content height to the host, so
+    // a 100vh shell would only ever report the slot it was first given.
     fontFamily: "system-ui, -apple-system, sans-serif",
     background: "#f5f5f5",
     color: "#1f1f1f",
@@ -15,7 +21,7 @@ export const styles: Record<string, React.CSSProperties> = {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    height: "100vh",
+    minHeight: 180,
     color: "#5f6368",
     fontFamily: "system-ui, sans-serif",
   },
@@ -54,7 +60,10 @@ export const styles: Record<string, React.CSSProperties> = {
     padding: "3px 10px",
   },
   pagesScroller: {
-    flex: 1,
+    // A fixed cap so the host grows the frame to fit the form under it.
+    // Narrow hosts (phones) drop it: a nested scroller inside an iframe is
+    // unreliable under touch, so there the pages flow and the frame scrolls.
+    maxHeight: NARROW ? undefined : 440,
     overflow: "auto",
     display: "flex",
     flexDirection: "column",
@@ -74,6 +83,27 @@ export const styles: Record<string, React.CSSProperties> = {
     background: "rgba(251, 191, 36, 0.15)",
     borderRadius: 4,
     pointerEvents: "none",
+  },
+  highlightPending: {
+    border: "1px dashed #9ca3af",
+    background: "rgba(156, 163, 175, 0.08)",
+  },
+  noticeBanner: {
+    background: "#ecfdf5",
+    border: "1px solid #a7f3d0",
+    color: "#065f46",
+    borderRadius: 6,
+    padding: "8px 10px",
+    fontSize: 13,
+  },
+  // Destructive confirmations: amber, never the green of a success notice.
+  warningBanner: {
+    background: "#fffbeb",
+    border: "1px solid #fcd34d",
+    color: "#92400e",
+    borderRadius: 6,
+    padding: "8px 10px",
+    fontSize: 13,
   },
   highlightLabel: {
     position: "absolute",

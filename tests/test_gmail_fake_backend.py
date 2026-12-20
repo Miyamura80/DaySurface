@@ -32,7 +32,7 @@ from services.gmail_curate_svc import gmail_curate_inbox
 from services.gmail_draft_helpers import DraftAttachmentNotFoundError
 from services.gmail_drafts_svc import gmail_compose, gmail_get_draft
 from services.gmail_messages_svc import gmail_get_thread
-from services.pdf_ports import resolve_source
+from services.pdf.ports import resolve_source
 from tests.test_template import TestTemplate
 
 

@@ -15,7 +15,7 @@ from models.pdf_forms import GmailAttachmentSource, GmailDraftDestination
 from services import pdf_gmail_bridge as bridge
 from services._gmail_fake import backend
 from services.gmail_svc import GmailAttachmentTooLargeError
-from services.pdf_ports import deliver_to_destination, resolve_source
+from services.pdf.ports import ExportContext, deliver_to_destination, resolve_source
 from tests.test_template import TestTemplate
 
 _PDF = b"%PDF-1.7 bridge-test"
@@ -224,7 +224,7 @@ class TestGmailAttachmentResolver(TestTemplate):
 
 
 class TestGmailDraftDestination(TestTemplate):
-    def test_delivers_via_gmail_add_attachment(self):
+    def test_delivers_via_one_draft_rebuild(self):
         added = GmailDraftAttachmentsResult(
             draft_id="d1",
             attachments=[
@@ -238,16 +238,24 @@ class TestGmailDraftDestination(TestTemplate):
             ],
         )
         with patch.object(
-            bridge, "gmail_add_attachment", return_value=added
+            bridge, "attach_to_draft", return_value=(added, [])
         ) as add_mock:
             result = deliver_to_destination(
-                "u1", GmailDraftDestination(draft_id="d1"), "nda-signed.pdf", _PDF
+                "u1",
+                GmailDraftDestination(draft_id="d1"),
+                "nda-signed.pdf",
+                _PDF,
+                ExportContext(doc_id="doc", original_filename="nda.pdf"),
             )
-        sent = add_mock.call_args.args[0]
-        assert sent.draft_id == "d1"
-        assert sent.attachment.filename == "nda-signed.pdf"
-        assert sent.attachment.mime_type == "application/pdf"
-        assert base64.b64decode(sent.attachment.data_base64) == _PDF
+        assert add_mock.call_count == 1  # one draft rebuild, not several
+        kwargs = add_mock.call_args.kwargs
+        assert kwargs["draft_id"] == "d1"
+        sent = kwargs["attachment"]
+        assert sent.filename == "nda-signed.pdf"
+        assert sent.mime_type == "application/pdf"
+        assert base64.b64decode(sent.data_base64) == _PDF
+        # Without replace_original nothing on the draft is replaced.
+        assert kwargs["replaces"] is None
         assert result.ref_id == "d1"
         # message_id (an internal Gmail detail) is not forwarded; no bytes either.
         assert len(result.attachments) == 1

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from models.gmail import (
+    AttachmentInput,
     AttachmentUpload,
     GmailAddAttachmentInput,
     GmailDraftAttachmentsResult,
@@ -23,6 +24,7 @@ from services.gmail_draft_helpers import (
     _get_draft_resource,
     _rebuild_draft,
     _resolve_inline_images,
+    draft_gone_on_404,
     find_draft_attachment,
     on_draft,
 )
@@ -99,25 +101,47 @@ def gmail_add_attachment(
 ) -> GmailDraftAttachmentsResult:
     """Append a file to a draft, leaving content fields untouched."""
     svc = _get_gmail_client(input.user_id)
-    parsed, message_id = _load_draft_for_attachment_edit(svc, input.draft_id)
+    result, _ = _add_attachment(svc, input.draft_id, input.attachment)
+    return result
 
-    uploads = [
-        _existing_to_upload(svc, message_id, a) for a in _current_attachments(parsed)
-    ]
+
+def _add_attachment(
+    svc: Any,
+    draft_id: str,
+    attachment: AttachmentInput,
+    *,
+    replaces: str | None = None,
+) -> tuple[GmailDraftAttachmentsResult, list[str]]:
+    """Append ``attachment``, dropping files named ``replaces``, in ONE rebuild.
+
+    The draft's files are read before the new one is added, so the new file
+    is never dropped even when it reuses the replaced name. Returns the
+    result and the filenames that were dropped.
+    """
+    parsed, message_id = _load_draft_for_attachment_edit(svc, draft_id)
+    kept: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for att in _current_attachments(parsed):
+        if replaces is not None and att.get("filename") == replaces:
+            dropped.append(replaces)
+        else:
+            kept.append(att)
+    uploads = [_existing_to_upload(svc, message_id, a) for a in kept]
     uploads.append(
         AttachmentUpload(
-            filename=input.attachment.filename,
-            mime_type=input.attachment.mime_type,
-            data_base64=input.attachment.data_base64,
+            filename=attachment.filename,
+            mime_type=attachment.mime_type,
+            data_base64=attachment.data_base64,
         )
     )
-    return _rebuild_preserving_content(
+    result = _rebuild_preserving_content(
         svc,
-        draft_id=input.draft_id,
+        draft_id=draft_id,
         message_id=message_id,
         parsed=parsed,
         attachment_uploads=uploads,
     )
+    return result, dropped
 
 
 @service(
@@ -157,3 +181,23 @@ def gmail_remove_attachment(
         parsed=parsed,
         attachment_uploads=uploads,
     )
+
+
+def attach_to_draft(
+    *,
+    user_id: str,
+    draft_id: str,
+    attachment: AttachmentInput,
+    replaces: str | None = None,
+) -> tuple[GmailDraftAttachmentsResult, list[str]]:
+    """Add ``attachment``; with ``replaces``, drop the files of that name at once.
+
+    Not a service: the building block for callers outside the tool surface
+    (pdf_export) that attach, or replace, a file. One
+    rebuild means the draft is never left with both files or with neither,
+    and no attachment id from an earlier read (Gmail ids are per-fetch
+    tokens) is ever looked up again. Returns (result, dropped filenames).
+    """
+    with draft_gone_on_404(draft_id):
+        svc = _get_gmail_client(user_id)
+        return _add_attachment(svc, draft_id, attachment, replaces=replaces)
