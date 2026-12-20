@@ -337,7 +337,13 @@ def pdf_request_signature(
             audit_event={
                 "event": "signature_requested",
                 "placement": first.model_dump(),
-                "signers": [{"role": e.role, "label": e.label} for e in plan.entries],
+                # Every signer's placement and fields, not only the first:
+                # the audit trail survives a rollback of migration 020, and
+                # re-upgrading rebuilds the plan of signed documents from it.
+                "signers": [
+                    e.model_dump(mode="json", exclude={"signed"}, exclude_none=True)
+                    for e in plan.entries
+                ],
                 "invalidates_existing_signatures": inspection.existing_signatures,
             },
             ceremony=CeremonyUpdate(

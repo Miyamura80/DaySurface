@@ -1,7 +1,10 @@
 """Multi-party PDF signing: signer plan, step counter, pre-ceremony bytes.
 
-Backfills a one-signer plan for rows that already had a signature requested
-(``placement`` set), so every reader can rely on ``signers`` alone.
+Backfills a plan for rows that already had a signature requested
+(``placement`` set), so every reader can rely on ``signers`` alone. A
+multi-party document that was signed, rolled back to 019 and upgraded again
+gets its full plan back from the record sealed into the PDF; any other row
+gets a one-signer plan.
 
 Revision ID: 020
 Revises: 019
@@ -9,8 +12,11 @@ Create Date: 2026-12-16
 """
 
 import datetime as dt
+import io
+import json
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -46,6 +52,70 @@ def _legacy_signed(audit: list | None) -> dict | None:
     return None
 
 
+_AUDIT_INFO_KEY = "/MyMCPSignatureAudit"
+_SIGNED_EVENTS = ("signer_signed", "signed")
+
+
+def _embedded_signers(pdf: bytes | None) -> list | None:
+    """The per-signer records a multi-party signing sealed into ``pdf``."""
+    from pypdf import PdfReader  # noqa: PLC0415 - only needed for this backfill
+    from pypdf.errors import PdfReadError  # noqa: PLC0415
+
+    if not pdf:
+        return None
+    try:
+        raw = (PdfReader(io.BytesIO(pdf)).metadata or {}).get(_AUDIT_INFO_KEY)
+        record = json.loads(raw) if isinstance(raw, str) else None
+    except (PdfReadError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(record, dict) or record.get("ceremony") != "multi_party":
+        return None
+    signers = record.get("signers")
+    return signers if isinstance(signers, list) else None
+
+
+def _rebuilt_plan(audit: list | None, pdf: bytes | None) -> dict[str, Any] | None:
+    """The full plan of a multi-party document signed before a rollback.
+
+    The signer records come from the PDF's own sealed audit and must match
+    the audit trail's signing events one for one; the placements and fields
+    come from the trail's last ``signature_requested`` event. Anything
+    missing or inconsistent returns None and the row gets the one-signer plan.
+    """
+    embedded = _embedded_signers(pdf)
+    events = [e for e in audit or [] if isinstance(e, dict)]
+    requests = [
+        i for i, e in enumerate(events) if e.get("event") == "signature_requested"
+    ]
+    if not embedded or not requests:
+        return None
+    requested = events[requests[-1]].get("signers")
+    trail = [
+        {k: v for k, v in e.items() if k not in ("event", "at")}
+        for e in events[requests[-1] + 1 :]
+        if e.get("event") in _SIGNED_EVENTS
+    ]
+    if (
+        not isinstance(requested, list)
+        or trail != embedded
+        or len(requested) != len(embedded)
+    ):
+        return None
+    entries = []
+    for spec, signed in zip(requested, embedded, strict=True):
+        if (
+            not isinstance(spec, dict)
+            or not isinstance(spec.get("placement"), dict)
+            or (spec.get("role"), spec.get("label"))
+            != (signed.get("role"), signed.get("label"))
+        ):
+            return None
+        keys = ("role", "label", "placement", "fields")
+        entry = {k: spec.get(k) for k in keys if spec.get(k) is not None}
+        entries.append({**entry, "signed": signed})
+    return {"legacy": False, "entries": entries}
+
+
 def _backfill_legacy_plans() -> None:
     docs = sa.table(
         "pdf_documents",
@@ -53,29 +123,40 @@ def _backfill_legacy_plans() -> None:
         sa.column("status", sa.String),
         sa.column("placement", sa.JSON),
         sa.column("audit", sa.JSON),
+        sa.column("current_bytes", sa.LargeBinary),
         sa.column("signers", sa.JSON),
         sa.column("signers_completed", sa.Integer),
         sa.column("ceremony_id", sa.String),
     )
     conn = op.get_bind()
     rows = conn.execute(
-        sa.select(docs.c.doc_id, docs.c.status, docs.c.placement, docs.c.audit).where(
-            docs.c.placement.is_not(None)
-        )
+        sa.select(
+            docs.c.doc_id,
+            docs.c.status,
+            docs.c.placement,
+            docs.c.audit,
+            docs.c.current_bytes,
+        ).where(docs.c.placement.is_not(None))
     ).all()
-    for doc_id, status, placement, audit in rows:
-        signed = _legacy_signed(audit) if status == "signed" else None
-        entry = {"role": "signer", "label": "Signer", "placement": placement}
-        if signed:
-            entry["signed"] = signed
+    for doc_id, status, placement, audit, current in rows:
+        plan: dict[str, Any] | None = (
+            _rebuilt_plan(audit, current) if status == "signed" else None
+        )
+        if plan is None:
+            signed = _legacy_signed(audit) if status == "signed" else None
+            entry = {"role": "signer", "label": "Signer", "placement": placement}
+            if signed:
+                entry["signed"] = signed
+            # Same shape as CeremonyPlan.dump(); legacy keeps the old
+            # stamp/audit format for these documents.
+            plan = {"legacy": True, "entries": [entry]}
+        completed = len(plan["entries"]) if status == "signed" else 0
         conn.execute(
             docs.update()
             .where(docs.c.doc_id == doc_id)
             .values(
-                # Same shape as CeremonyPlan.dump(); legacy keeps the old
-                # stamp/audit format for these documents.
-                signers={"legacy": True, "entries": [entry]},
-                signers_completed=1 if status == "signed" else 0,
+                signers=plan,
+                signers_completed=completed,
                 ceremony_id=uuid.uuid4().hex
                 if status == "awaiting_signature"
                 else None,

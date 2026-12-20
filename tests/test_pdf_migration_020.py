@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from models.pdf_signing import CeremonyPlan
+from tests.pdf_ceremony_harness import ADDRESS, DIRECTOR, WITNESS, CeremonyTestBase
 from tests.test_template import slow_test
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -152,3 +153,72 @@ def test_upgrade_backfills_plans_and_downgrade_reopens_mid_ceremony(tmp_path):
     with engine.begin() as conn:
         assert _row(conn, "mid")["signers"] is None
         assert _row(conn, "awaiting")["signers"] is not None
+
+
+class TestSignedPlanSurvivesARollback(CeremonyTestBase):
+    """A director-and-witness signing keeps its full plan across 020 -> 019 -> 020."""
+
+    def _signed_row(self) -> dict:
+        doc_id = self._open_certificate()
+        self._step(doc_id, DIRECTOR)
+        doc, _ = self._step(
+            doc_id, WITNESS, witness_address=ADDRESS, witness_present=True
+        )
+        assert doc.status == "signed"
+        return {
+            "plan": doc.signers,
+            "bytes": doc.current_bytes,
+            "audit": doc.audit,
+            "placement": doc.placement,
+        }
+
+    def _round_trip(self, tmp_path, row: dict) -> dict:
+        db_uri = f"sqlite:///{tmp_path / 'pdf_rebuild.db'}"
+        engine = create_engine(db_uri)
+        _alembic(db_uri, "upgrade", "020")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO pdf_documents (doc_id, user_id, status, "
+                    "filename, original_bytes, current_bytes, page_count, "
+                    "source_ref, placement, audit, signers, signers_completed, "
+                    "created_at, updated_at) VALUES ('d', 'u1', 'signed', "
+                    "'cert.pdf', :b, :b, 1, '{}', :p, :a, :s, :n, :t, :t)"
+                ),
+                {
+                    "b": row["bytes"],
+                    "p": json.dumps(row["placement"]),
+                    "a": json.dumps(row["audit"]),
+                    "s": json.dumps(row["plan"]),
+                    "n": len(row["plan"]["entries"]),
+                    "t": _NOW,
+                },
+            )
+        _alembic(db_uri, "downgrade", "019")
+        with engine.begin() as conn:
+            assert "signers" not in _row(conn, "d")
+        _alembic(db_uri, "upgrade", "020")
+        with engine.begin() as conn:
+            return _row(conn, "d")
+
+    @slow_test
+    def test_full_plan_is_rebuilt_from_the_sealed_record(self, tmp_path):
+        row = self._signed_row()
+        back = self._round_trip(tmp_path, row)
+        rebuilt = CeremonyPlan.load(json.loads(back["signers"]))
+        assert rebuilt == CeremonyPlan.load(row["plan"])
+        assert [e.role for e in rebuilt.entries] == ["director", "witness"]
+        witness = rebuilt.entries[1].signed
+        assert witness is not None and witness.witness is not None
+        assert witness.witness.address == ADDRESS
+        assert back["signers_completed"] == 2
+
+    @slow_test
+    def test_a_record_that_disagrees_with_the_trail_is_not_trusted(self, tmp_path):
+        row = self._signed_row()
+        for event in row["audit"]:
+            if event.get("event") == "signed":
+                event["typed_name"] = "Someone Else"
+        back = self._round_trip(tmp_path, row)
+        plan = CeremonyPlan.load(json.loads(back["signers"]))
+        assert plan.legacy and plan.count == 1
