@@ -35,6 +35,9 @@ type SignOutcome = {
   message?: string;
 };
 
+/** How a load ended; "superseded" means a newer load owns the view. */
+type LoadOutcome = "loaded" | "failed" | "superseded";
+
 type Phase =
   | "waiting"
   | "loading"
@@ -77,9 +80,12 @@ export function Signer({
   // The last document asked for, so a failed load can be retried.
   const requestedDocId = useRef<string | null>(null);
 
-  /** Load (or reload) a document; resolves to false when the load failed. */
+  /**
+   * Load (or reload) a document. "superseded" means a newer load started
+   * meanwhile and owns the view: the caller must not touch the state.
+   */
   const loadDocument = useCallback(
-    async (docId: string): Promise<boolean> => {
+    async (docId: string): Promise<LoadOutcome> => {
       requestedDocId.current = docId;
       const generation = ++loadGeneration.current;
       const stale = () => generation !== loadGeneration.current;
@@ -90,13 +96,13 @@ export function Signer({
           name: "pdf_signer.get_document",
           arguments: { doc_id: docId },
         });
-        if (stale()) return true;
+        if (stale()) return "superseded";
         const data = extractStructuredContent<SignerDocument>(raw);
         if (data === null) {
           throw new Error("malformed pdf_signer.get_document result");
         }
         const rendered = await renderAllPages(data.data_base64);
-        if (stale()) return true;
+        if (stale()) return "superseded";
         const stepKey = `${data.ceremony_id ?? ""}:${data.current_signer ?? ""}`;
         if (inputsFor.current !== null && inputsFor.current !== stepKey) {
           setTypedName("");
@@ -114,14 +120,14 @@ export function Signer({
         } else {
           setPhase("review");
         }
-        return true;
+        return "loaded";
       } catch (err) {
-        if (stale()) return true;
+        if (stale()) return "superseded";
         // Drop the old pages: they may no longer be what the server holds.
         setPages([]);
         setError(`Could not load the document: ${err}`);
         setPhase("error");
-        return false;
+        return "failed";
       }
     },
     [mcpApp]
@@ -238,12 +244,14 @@ export function Signer({
       // step, status and fields that are current, not the stale ones. The
       // reload clears errors, so the reason is set after it.
       loadedDocId.current = null;
-      if (await loadDocument(doc.doc_id)) {
+      const reload = await loadDocument(doc.doc_id);
+      if (reload === "loaded") {
         setError(`Signing failed: ${err}`);
-      } else {
+      } else if (reload === "failed") {
         // The reload failed too: the error view offers Reload.
         setError(`Signing failed: ${err}. The document could not be reloaded.`);
       }
+      // "superseded": a newer load owns the view; leave its state alone.
     }
   };
 

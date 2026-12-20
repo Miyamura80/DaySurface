@@ -221,6 +221,11 @@ def _reopen_unfinishable_ceremonies() -> None:
             continue
         values: dict = {
             "status": "open",
+            # The bytes the ceremony started from, copied in SQL so no PDF
+            # body passes through this process.
+            "current_bytes": sa.func.coalesce(
+                docs.c.presign_bytes, docs.c.current_bytes
+            ),
             # SQL NULL, not JSON null: a later re-upgrade backfills rows
             # whose placement IS NOT NULL.
             "placement": sa.null(),
@@ -235,10 +240,6 @@ def _reopen_unfinishable_ceremonies() -> None:
                 },
             ],
         }
-        # Copied in SQL, so no PDF body passes through this process.
-        values["current_bytes"] = sa.func.coalesce(
-            docs.c.presign_bytes, docs.c.current_bytes
-        )
         conn.execute(docs.update().where(docs.c.doc_id == doc_id).values(**values))
 
 

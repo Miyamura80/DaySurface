@@ -41,10 +41,10 @@ from models.pdf_signing import (
     WitnessInput,
 )
 from services.pdf.ceremony import (
-    PdfSignerStepError,
     cancel_ceremony,
     plan_of,
     record_declined_confirmation,
+    require_current,
     sign_step,
     stamp_rect_for,
     wording,
@@ -136,14 +136,9 @@ async def sign(
         # (Not awaiting at all: validate_ceremony's state error says so.)
         raise PdfCeremonyReplacedError(doc_id)
     name = validate_ceremony(doc, typed_name, consent)
-    current = plan_of(doc).current(doc.signers_completed)
-    if current is not None and signer_index != current:
-        # Before the host dialog, which names the signer: a view that has
-        # not caught up must not ask with the wrong person's name.
-        raise PdfSignerStepError(
-            f"Signer {signer_index + 1} is not the current signer (signer "
-            f"{current + 1} signs next). Reload the signing view."
-        )
+    # Before the host dialog, which names the signer: a view that has not
+    # caught up must not ask with the wrong person's name.
+    require_current(plan_of(doc), doc.signers_completed, signer_index)
     confirmed = False
     # Declared-capability + back-channel gate, never attempt-when-unknown:
     # on 2026-07-28 (no server-initiated requests) and under stateless legacy

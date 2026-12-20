@@ -186,6 +186,26 @@ def _seal_field(plan: CeremonyPlan, data: bytes) -> str:
     return name
 
 
+def require_current(
+    plan: CeremonyPlan, completed: int, signer_index: int | None = None
+) -> int:
+    """The index of the signer who signs next; refuses any other signer.
+
+    ``signer_index`` is the step the caller's view is on, when it says: a
+    view that has not caught up must not sign (or ask) for the wrong person.
+    """
+    index = plan.current(completed)
+    if index is None:
+        raise PdfSignerStepError("Every signer has already signed this document.")
+    if signer_index is not None and signer_index != index:
+        raise PdfSignerStepError(
+            f"Signer {signer_index + 1} is not the current signer (signer "
+            f"{index + 1}, {plan.entries[index].label}, signs next). Reload "
+            "the signing view."
+        )
+    return index
+
+
 def sign_step(
     *,
     doc_id: str,
@@ -214,15 +234,8 @@ def sign_step(
         raise PdfCeremonyReplacedError(doc_id)
     name = validate_ceremony(doc, typed_name, consent)
     plan = plan_of(doc)
-    index = plan.current(doc.signers_completed)
-    if index is None:
-        raise PdfSignerStepError("Every signer has already signed this document.")
+    index = require_current(plan, doc.signers_completed, signer_index)
     entry = plan.entries[index]
-    if signer_index is not None and signer_index != index:
-        raise PdfSignerStepError(
-            f"Signer {signer_index + 1} is not the current signer (signer "
-            f"{index + 1}, {entry.label}, signs next)."
-        )
     attestation: WitnessAttestation | None = None
     stamped_lines: list[str] = []
     if entry.role == "witness":

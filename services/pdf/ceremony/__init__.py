@@ -25,6 +25,7 @@ from services.pdf.ceremony.plan import (
 from services.pdf.ceremony.steps import (
     cancel_ceremony,
     record_declined_confirmation,
+    require_current,
     sign_step,
 )
 from services.pdf.ceremony.wording import guidance
@@ -39,6 +40,7 @@ __all__ = [
     "open_ceremony",
     "plan_of",
     "record_declined_confirmation",
+    "require_current",
     "sign_step",
     "stamp_rect_for",
 ]

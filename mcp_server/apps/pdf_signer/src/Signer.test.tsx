@@ -379,6 +379,50 @@ describe("Director then witness ceremony", () => {
     expect(screen.getByLabelText(/Witness: sign as/)).toHaveValue("");
   });
 
+  it("a refused sign whose reload was superseded leaves the newer view alone", async () => {
+    // Load 1 works; the refused sign's reload (load 2) hangs until a host
+    // hand-off starts load 3, which wins; load 2 then finishes late.
+    let releaseLoad2: () => void = () => {};
+    const load2 = new Promise<void>((resolve) => (releaseLoad2 = resolve));
+    let loads = 0;
+    const app = makeApp();
+    app.callServerTool = vi.fn(async (args) => {
+      app.calls.push(args);
+      if (args.name !== "pdf_signer.get_document") throw new Error("ceremony moved on");
+      loads += 1;
+      if (loads === 2) {
+        await load2;
+        return { structuredContent: CERT_STEP0 };
+      }
+      return { structuredContent: loads === 1 ? CERT_STEP0 : CERT_STEP1 };
+    });
+    render(<Signer mcpApp={app} />);
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 1 of 2")
+    );
+    fireEvent.change(screen.getByLabelText(/Director: sign as/), {
+      target: { value: "Eito Miyamura" },
+    });
+    fireEvent.click(screen.getByLabelText(/constitutes my electronic signature/));
+    fireEvent.click(screen.getByRole("button", { name: "Sign as Director" }));
+    await waitFor(() => expect(loads).toBe(2));
+    await act(async () => {
+      app.ontoolresult?.({ structuredContent: { doc_id: DOC.doc_id } });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2")
+    );
+    await act(async () => {
+      releaseLoad2();
+      await load2;
+    });
+    expect(screen.queryByText(/Signing failed/)).toBeNull();
+    expect(screen.getByTestId("pending-badge")).toHaveTextContent("Signer 2 of 2");
+  });
+
   it("a refused sign whose reload also fails offers Reload instead of a stale view", async () => {
     // First load works; the reload after the refusal fails; Reload works.
     const loads: (typeof CERT_STEP0 | Error)[] = [
