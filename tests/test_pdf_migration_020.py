@@ -8,6 +8,7 @@ file, like ``test_curation_migration.py``.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -222,3 +223,28 @@ class TestSignedPlanSurvivesARollback(CeremonyTestBase):
         back = self._round_trip(tmp_path, row)
         plan = CeremonyPlan.load(json.loads(back["signers"]))
         assert plan.legacy and plan.count == 1
+
+
+def _migration_module():
+    path = _REPO_ROOT / "db/migrations/versions/020_pdf_multi_signer.py"
+    spec = importlib.util.spec_from_file_location(  # noqa: TID251 - the in-repo migration file, not arbitrary input
+        "migration_020", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_backfill_reads_no_pdf_when_the_trail_rules_out_a_rebuild():
+    rebuilt_plan = _migration_module()._rebuilt_plan
+
+    def no_pdf():
+        raise AssertionError("PDF body read for a row that cannot be rebuilt")
+
+    legacy = {"event": "signature_requested", "placement": {"field_name": "s"}}
+    # A 019-era request (no per-signer placements), or no signing events.
+    assert rebuilt_plan([legacy, _SIGNED_AUDIT], no_pdf) is None
+    requested = {**legacy, "signers": [{"role": "signer", "label": "Signer"}]}
+    assert rebuilt_plan([requested, _SIGNED_AUDIT], no_pdf) is None
+    assert rebuilt_plan([], no_pdf) is None
