@@ -11,12 +11,11 @@
  * State model: `resolved === null` means nothing fetched yet; a Map (possibly
  * with misses) accumulates fetched data: URIs across clicks. The banner stays
  * visible while any URL remains unresolved, so failures and the per-click
- * fetch cap surface as a "Retry" instead of a silent dead end. A sequence ref
- * cancels in-flight fetches when `html` changes under the same component
- * instance (the lean-thread -> full-thread upgrade does exactly that).
+ * fetch cap surface as a "Retry" instead of a silent dead end. Each source has
+ * its own image state, including during a lean-thread to full-thread upgrade.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { extractStructuredContent, splitHtmlAtQuote } from "./helpers";
 import { sanitizeEmailHtml } from "./remoteImages";
 
@@ -33,40 +32,35 @@ export type ServerToolCaller = {
 // stay blocked and the banner offers another round.
 const MAX_REMOTE_IMAGES_PER_FETCH = 20;
 
+type HtmlEmailBodyProps = {
+  html: string;
+  mcpApp: ServerToolCaller;
+  htmlStyle: React.CSSProperties;
+  quoteToggleStyle: React.CSSProperties;
+  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
+};
+
+type ImageState = {
+  source: { html: string };
+  resolved: Map<string, string> | null;
+  loading: boolean;
+};
+
+function imageState(html: string): ImageState {
+  return { source: { html }, resolved: null, loading: false };
+}
+
 export function HtmlEmailBody({
   html,
   mcpApp,
   htmlStyle,
   quoteToggleStyle,
   onClick,
-}: {
-  html: string;
-  mcpApp: ServerToolCaller;
-  htmlStyle: React.CSSProperties;
-  quoteToggleStyle: React.CSSProperties;
-  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
-}) {
+}: HtmlEmailBodyProps) {
   const [showQuoted, setShowQuoted] = useState(false);
-  // The resolved map is KEYED to the html that produced it: when the html
-  // prop swaps (lean -> full thread upgrade), the very first render of the
-  // new content must start fully blocked. An effect-based reset runs a frame
-  // too late and would flash previously-approved images without consent.
-  const [resolvedState, setResolvedState] = useState<{
-    forHtml: string;
-    map: Map<string, string>;
-  } | null>(null);
-  const resolved = resolvedState?.forHtml === html ? resolvedState.map : null;
-  const [loadingImages, setLoadingImages] = useState(false);
-  // Bumped whenever html changes; in-flight fetches compare against it and
-  // drop their result instead of resurrecting state for replaced content.
-  const fetchSeqRef = useRef(0);
-
-  useEffect(() => {
-    fetchSeqRef.current++;
-    // Free the stale map (the render guard above already ignores it).
-    setResolvedState((cur) => (cur?.forHtml === html ? cur : null));
-    setLoadingImages(false);
-  }, [html]);
+  const [images, setImages] = useState(() => imageState(html));
+  if (images.source.html !== html) setImages(imageState(html));
+  const { resolved, loading: loadingImages } = images;
 
   const { main, quoted } = useMemo(() => splitHtmlAtQuote(html), [html]);
   const mainOut = useMemo(() => sanitizeEmailHtml(main, resolved), [main, resolved]);
@@ -80,8 +74,7 @@ export function HtmlEmailBody({
   }, [mainOut, quotedOut, resolved]);
 
   const showImages = async () => {
-    const seq = fetchSeqRef.current;
-    setLoadingImages(true);
+    setImages({ ...images, loading: true });
     const entries = await Promise.all(
       unresolvedUrls.slice(0, MAX_REMOTE_IMAGES_PER_FETCH).map(
         async (url): Promise<[string, string] | null> => {
@@ -104,13 +97,12 @@ export function HtmlEmailBody({
         },
       ),
     );
-    if (seq !== fetchSeqRef.current) return; // html changed mid-fetch
-    setResolvedState((prev) => {
-      const next = new Map(prev?.forHtml === html ? prev.map : []);
-      for (const entry of entries) if (entry) next.set(entry[0], entry[1]);
-      return { forHtml: html, map: next };
+    setImages((current) => {
+      if (current.source !== images.source) return current;
+      const resolved = new Map(current.resolved ?? []);
+      for (const entry of entries) if (entry) resolved.set(entry[0], entry[1]);
+      return { ...current, resolved, loading: false };
     });
-    setLoadingImages(false);
   };
 
   return (
@@ -136,7 +128,7 @@ export function HtmlEmailBody({
       {quotedOut !== null && (
         <>
           <button
-            onClick={() => setShowQuoted((v) => !v)}
+            onClick={() => setShowQuoted((visible) => !visible)}
             style={quoteToggleStyle}
             title={showQuoted ? "Hide quoted text" : "Show quoted text"}
           >

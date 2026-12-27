@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type React from "react";
 import type { McpAppLike } from "./types";
-import { base64ToBlobUrl, extractStructuredContent, formatFileSize } from "./helpers";
+import { formatFileSize } from "./helpers";
 import type { AttachmentSlot } from "./attachmentSlots";
 import type { PickedFile } from "./useDraftWriter";
-import type { PreviewData } from "./AttachmentPreview";
+import { useAttachmentPreview } from "./useAttachmentPreview";
 
 // Cap a single attachment just under the server's limit: AttachmentInput caps
 // base64 at 34M chars (~25.5 MB decoded, models/gmail.py), and Gmail's ceiling
@@ -41,14 +41,7 @@ export function useComposerAttachments(
 ) {
   const [rejected, setRejected] = useState<RejectedAttachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [previewData, setPreviewData] = useState<PreviewData | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const previewBlobRef = useRef<string | null>(null);
-  const previewSeqRef = useRef(0);
-
-  useEffect(() => () => {
-    if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
-  }, []);
+  const preview = useAttachmentPreview(mcpApp);
 
   const reject = (r: RejectedAttachment) => setRejected((prev) => [...prev, r]);
 
@@ -110,53 +103,15 @@ export function useComposerAttachments(
     setRejected((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const closePreview = () => {
-    previewSeqRef.current++;
-    if (previewBlobRef.current) {
-      URL.revokeObjectURL(previewBlobRef.current);
-      previewBlobRef.current = null;
-    }
-    setPreviewData(null);
-    setPreviewLoading(false);
-  };
-
-  const showPreview = (b64: string, mime: string, filename: string) => {
-    previewSeqRef.current++;
-    if (previewBlobRef.current) URL.revokeObjectURL(previewBlobRef.current);
-    const url = base64ToBlobUrl(b64, mime);
-    previewBlobRef.current = url;
-    setPreviewData({ url, filename, mime_type: mime });
-  };
-
-  const previewAttachment = async (att: AttachmentSlot) => {
-    if (att.kind === "pending") {
-      // Still being read: nothing to show yet.
-      if (att.data_base64 !== undefined) showPreview(att.data_base64, att.mime_type, att.filename);
-      return;
-    }
-    if (!att.attachment_id || !att.message_id) return;
-    const seq = ++previewSeqRef.current;
-    setPreviewLoading(true);
-    try {
-      const raw = await mcpApp.callServerTool({
-        name: "gmail_composer.get_attachment",
-        arguments: { message_id: att.message_id, attachment_id: att.attachment_id },
-      });
-      if (seq !== previewSeqRef.current) return;
-      const b64 = extractStructuredContent<{ data_base64?: string }>(raw)?.data_base64;
-      if (b64) showPreview(b64, att.mime_type || "application/octet-stream", att.filename);
-    } catch { /* preview is best-effort */ }
-    if (seq === previewSeqRef.current) setPreviewLoading(false);
-  };
-
   return {
+    ...preview,
     rejected,
     fileInputRef,
-    previewData,
-    previewLoading,
     handleFileSelect,
     dismissRejected,
-    closePreview,
-    previewAttachment,
+    previewAttachment: (att: AttachmentSlot) => preview.previewAttachment({
+      ...att,
+      data: att.kind === "pending" ? att.data_base64 : undefined,
+    }),
   };
 }

@@ -1,3 +1,4 @@
+import type { PreviewAttachment } from "./useAttachmentPreview";
 import { useState } from "react";
 import {
   ArrowBendUpLeft,
@@ -31,14 +32,6 @@ import {
   messageStyle,
   quoteToggleStyle,
 } from "./messageStyles";
-
-export type PreviewAttachment = {
-  filename?: string;
-  mime_type?: string;
-  attachment_id?: string;
-  message_id?: string;
-  data?: string;
-};
 
 export function MarkDoneButton({ onClick, size = "row" }: { onClick: (e: React.MouseEvent) => void; size?: "row" | "action" }) {
   const [hovered, setHovered] = useState(false);

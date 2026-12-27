@@ -68,10 +68,10 @@ const recordedSend = {
   structuredContent: { state: "sent", result: { message_id: "m123", thread_id: "t1" } },
 };
 
-function renderComposer(app: McpAppLike, onSent = vi.fn()) {
+function renderComposer(app: McpAppLike, onSent = vi.fn(), initialDraft = draft) {
   render(
     <InlineComposer
-      draft={draft}
+      draft={initialDraft}
       thread={null}
       mcpApp={app}
       onDraftChange={vi.fn()}
@@ -144,6 +144,32 @@ describe("InlineComposer send/autosave race", () => {
 
     const send = calls.find((c) => c.name === "gmail_composer.send");
     expect(send?.arguments.body).toBe("Final words.");
+  });
+
+  it("sends only the recipients shown in the composer", async () => {
+    const { app, settle, calls } = makeMcpApp();
+    renderComposer(app);
+
+    await editAndFireAutosave();
+    await settle("gmail_composer.save_draft", { structuredContent: { draft_id: "d1" } });
+    fireEvent.click(screen.getByText("Send"));
+    await settle("gmail_composer.send", sendOk);
+
+    expect(calls.find((call) => call.name === "gmail_composer.save_draft")?.arguments.bcc)
+      .toBeUndefined();
+    expect(calls.find((call) => call.name === "gmail_composer.send")?.arguments)
+      .toMatchObject({ to: "margaret@example.com", cc: "", bcc: "" });
+  });
+
+  it("sends an explicitly blank subject and body when both are empty", async () => {
+    const { app, settle, calls } = makeMcpApp();
+    renderComposer(app, vi.fn(), { draft_id: "d1", to: "margaret@example.com" });
+
+    fireEvent.click(screen.getByText("Send"));
+    await settle("gmail_composer.send", sendOk);
+
+    expect(calls.find((call) => call.name === "gmail_composer.send")?.arguments)
+      .toMatchObject({ subject: "", body: "" });
   });
 
   it("does not fire a second send while one is in flight", async () => {

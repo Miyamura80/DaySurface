@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   Inbox,
   type CurateResult,
@@ -98,6 +98,103 @@ const htmlThread: Thread = {
 };
 
 describe("Inbox", () => {
+  it("keeps Bcc when editing a saved draft from its thread", async () => {
+    const draft = { draft_id: "draft-1", bcc: "blind@example.com" };
+    const thread = { ...plainThread, draft };
+    const { app, callServerTool } = makeMcpApp({ threadResults: { tA: thread } });
+    render(<Inbox mcpApp={app} />);
+    app.ontoolresult?.({ structuredContent: thread });
+
+    fireEvent.click(await screen.findByTestId("draft-card"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+      target: { value: "New body" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cc/Bcc" }));
+    expect(screen.getByRole("textbox", { name: "Bcc" })).toHaveValue(draft.bcc);
+    await waitFor(() => {
+      expect(callServerTool).toHaveBeenCalledWith({
+        name: "gmail_composer.save_draft",
+        arguments: expect.objectContaining({ ...draft, body: "New body" }),
+      });
+    }, { timeout: 2000 });
+  });
+
+  it("waits for draft details before editing, then preserves saved recipients", async () => {
+    const { app } = makeMcpApp();
+    let resolveRefresh!: (result: unknown) => void;
+    const refresh = new Promise<unknown>((resolve) => { resolveRefresh = resolve; });
+    const callServerTool = vi.fn(async ({ name }: { name: string }) =>
+      name === "gmail_composer.refresh" ? refresh : null,
+    );
+    const mcpApp = { ...app, callServerTool };
+    render(<Inbox mcpApp={mcpApp} />);
+    act(() => mcpApp.ontoolresult?.({ structuredContent: { draft_id: "draft-1" } }));
+    expect(screen.getByText("Loading draft…")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Body" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    await act(async () => resolveRefresh({ structuredContent: {
+      draft_id: "draft-1", to: "to@example.com", bcc: "blind@example.com", body: "Saved body",
+    } }));
+    expect(screen.getByRole("textbox", { name: "To" })).toHaveValue("to@example.com");
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole("textbox", { name: "Body" }), {
+        target: { value: "My edit" },
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(850));
+      expect(callServerTool).toHaveBeenCalledWith({
+        name: "gmail_composer.save_draft",
+        arguments: expect.objectContaining({
+          draft_id: "draft-1", to: "to@example.com", bcc: "blind@example.com", body: "My edit",
+        }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the dirty editor in charge after the inbox buffer is rebound", () => {
+    vi.useFakeTimers();
+    try {
+      const { app } = makeMcpApp();
+      const { rerender, unmount } = render(<Inbox mcpApp={app} />);
+      act(() => app.ontoolresult?.({ structuredContent: { draft_id: "a", body: "First" } }));
+      const body = screen.getByRole("textbox", { name: "Body" });
+      fireEvent.change(body, { target: { value: "My edit" } });
+      rerender(<Inbox mcpApp={app} resultBuffer={bufferToolResults(app)} />);
+      act(() => app.ontoolresult?.({ structuredContent: { draft_id: "a", body: "Agent edit" } }));
+      expect(body).toHaveValue("My edit");
+      expect(screen.getByText("Agent updated this draft.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      expect(body).toHaveValue("Agent edit");
+      unmount();
+      expect(app.ontoolresult).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves dirty edits to the original draft when the user declines a switch", async () => {
+    vi.useFakeTimers();
+    try {
+      const { app, calls } = makeMcpApp();
+      render(<Inbox mcpApp={app} />);
+      act(() => app.ontoolresult?.({ structuredContent: { draft_id: "a", body: "First" } }));
+      const body = screen.getByRole("textbox", { name: "Body" });
+      fireEvent.change(body, { target: { value: "My edit" } });
+      act(() => app.ontoolresult?.({ structuredContent: { draft_id: "b", body: "My edit" } }));
+      expect(screen.getByRole("button", { name: "Switch draft" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await act(async () => vi.advanceTimersByTimeAsync(850));
+      expect(calls.filter((call) => call.name === "gmail_composer.save_draft")).toEqual([
+        expect.objectContaining({ arguments: expect.objectContaining({ draft_id: "a", body: "My edit" }) }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders empty state before any tool result", () => {
     const { app } = makeMcpApp();
     render(<Inbox mcpApp={app} />);
@@ -176,7 +273,7 @@ describe("Inbox", () => {
     const buffer = bufferToolResults(app);
     // Host delivers the thread result BEFORE <Inbox> mounts (the race).
     app.ontoolresult?.({ structuredContent: plainThread });
-    render(<Inbox mcpApp={app} resultBuffer={buffer} />);
+    render(<Inbox mcpApp={app} resultBuffer={buffer} />, { reactStrictMode: true });
     // The buffered result is drained on mount -> reader renders the thread, not
     // the curated inbox.
     expect(await screen.findByTestId("msg-m1")).toBeInTheDocument();
