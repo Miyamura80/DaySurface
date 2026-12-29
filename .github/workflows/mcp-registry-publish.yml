@@ -16,13 +16,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The registry's old install.sh URL now 404s. Pinned release + checksum,
+      # per https://modelcontextprotocol.io/registry/github-actions
       - name: Install mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.1
+          MCP_PUBLISHER_SHA256: a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc
         run: |
-          curl -fsSL https://registry.modelcontextprotocol.io/install.sh -o install.sh
-          bash install.sh
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl --fail --location --silent --show-error --output "$archive" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/$archive"
+          echo "${MCP_PUBLISHER_SHA256}  $archive" | sha256sum --check
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive"
 
       - name: Login via GitHub OIDC
-        run: mcp-publisher login github-oidc
+        run: ./mcp-publisher login github-oidc
 
       - name: Publish
-        run: mcp-publisher publish
+        run: ./mcp-publisher publish
