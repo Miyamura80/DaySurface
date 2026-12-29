@@ -4,7 +4,7 @@ One row per open document. The PDF bytes live here - never in the model's
 context - and every LLM-visible tool operates on the ``doc_id`` handle. The
 ``status`` column carries the signing state machine
 (``open -> awaiting_signature -> signed``); transitions are validated in
-``services/pdf_documents_repo.py``, not here, because the db layer must stay
+``services/pdf/repo.py``, not here, because the db layer must stay
 free of business rules.
 
 Deliberately no foreign keys into Gmail data: the source is an opaque JSON
@@ -40,6 +40,24 @@ class PdfDocument(Base):
     source_ref: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Requested signature placement, recorded by pdf_request_signature.
     placement: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Ordered signing plan for the ceremony (role, label, placement, fields,
+    # and each signer's completed audit record), as CeremonyPlan.dump().
+    # NULL until a signature is requested; migration 020 backfilled rows
+    # that only had ``placement``.
+    signers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Identity of the running ceremony, new for every signature request and
+    # cleared on cancel. Each step and each cancel compare-and-sets on it, so
+    # a step or cancel that loaded an earlier ceremony can never land on a
+    # later one (cancel, edit, re-request in between).
+    ceremony_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # How many signers have completed; the compare-and-set key for each
+    # ceremony step (status stays awaiting_signature between steps).
+    signers_completed: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Bytes as they were when the ceremony started; a cancelled or declined
+    # ceremony reverts to these, discarding partial signatures.
+    presign_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     # Append-only audit trail: signature ceremony events, aborts, seal record.
     audit: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

@@ -22,7 +22,7 @@ from pypdf.generic import (
     TextStringObject,
 )
 
-from services.pdf_overlay import type1_font
+from services.pdf.overlay import type1_font
 
 PAGE_WIDTH = 612.0
 PAGE_HEIGHT = 792.0
@@ -195,6 +195,72 @@ def make_flat_pdf(page_count: int = 1) -> bytes:
             b"BT /F1 10 Tf 72 550 Td (Signature:) Tj ET\n"
         )
         page[NameObject("/Contents")] = writer._add_object(content)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def make_share_certificate_pdf() -> bytes:
+    """One-page share certificate: director + witness signature fields and
+    witness name/address text fields (the s44(2)(b) execution block)."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
+    content = DecodedStreamObject()
+    content.set_data(
+        b"BT /F1 16 Tf 72 720 Td (GPU-EVM Ltd - Share Certificate) Tj ET\n"
+        b"BT /F1 9 Tf 72 350 Td (Executed by the company acting by a director) Tj ET\n"
+        b"BT /F1 9 Tf 320 350 Td (in the presence of a witness) Tj ET\n"
+    )
+    page[NameObject("/Contents")] = writer._add_object(content)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): _helvetica(writer)})}
+    )
+    field_refs = [
+        _widget(
+            writer,
+            page,
+            field_type="/Sig",
+            name="director_signature",
+            rect=(72, 300, 272, 340),
+        ),
+        _widget(
+            writer,
+            page,
+            field_type="/Sig",
+            name="witness_signature",
+            rect=(320, 300, 520, 340),
+        ),
+        _widget(
+            writer,
+            page,
+            field_type="/Tx",
+            name="witness_name",
+            rect=(320, 250, 520, 268),
+        ),
+        _widget(
+            writer,
+            page,
+            field_type="/Tx",
+            name="witness_address",
+            rect=(320, 200, 520, 240),
+        ),
+    ]
+    page[NameObject("/Annots")] = ArrayObject(field_refs)
+    acroform = DictionaryObject(
+        {
+            NameObject("/Fields"): ArrayObject(field_refs),
+            NameObject("/NeedAppearances"): BooleanObject(True),
+            NameObject("/DA"): TextStringObject("/Helv 0 Tf 0 g"),
+            NameObject("/DR"): DictionaryObject(
+                {
+                    NameObject("/Font"): DictionaryObject(
+                        {NameObject("/Helv"): _helvetica(writer)}
+                    )
+                }
+            ),
+        }
+    )
+    writer._root_object[NameObject("/AcroForm")] = writer._add_object(acroform)
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()

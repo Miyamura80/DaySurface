@@ -19,12 +19,10 @@ from models.pdf_forms import (
     PdfDelivery,
     PdfExportedAttachment,
     PdfExportInput,
-    PdfRequestSignatureInput,
-    SignaturePlacement,
 )
-from services import pdf_documents_repo as repo
-from services import pdf_forms_svc, pdf_signing
-from services.pdf_forms_svc import (
+from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
+from services.pdf import forms_svc, repo, signing
+from services.pdf.forms_svc import (
     PdfExportStateError,
     pdf_export,
     pdf_request_signature,
@@ -49,9 +47,10 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
         # Field placement resolved server-side to the exact stamp footprint
         # (the fixture's signature field rect is [100, 120, 300, 160]; the
         # anchor is inset +2/+4 and the rect derives from stamp geometry).
-        assert result.stamp_page == 1
-        assert result.stamp_rect is not None
-        x0, y0, x1, y1 = result.stamp_rect
+        assert result.current_signer == 0
+        (stamp,) = result.signers
+        assert stamp.stamp_page == 1
+        x0, y0, x1, y1 = stamp.stamp_rect
         assert x0 == pytest.approx(102.0)
         assert x1 > x0
         assert y0 < 124.0 < y1
@@ -69,6 +68,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -91,6 +92,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -110,6 +113,8 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
             app_tools.sign(
                 ctx,
                 doc_id=doc_id,
+                ceremony_id=self._ceremony(doc_id),
+                signer_index=0,
                 typed_name="Eito Miyamura",
                 consent=True,
                 user_id="u1",
@@ -122,31 +127,41 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
     def test_sign_requires_consent_and_name(self):
         doc_id = self._open_awaiting()
         ctx = _mock_ctx(can_elicit=False)
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             asyncio.run(
                 app_tools.sign(
                     ctx,
                     doc_id=doc_id,
+                    ceremony_id=self._ceremony(doc_id),
+                    signer_index=0,
                     typed_name="Eito",
                     consent=False,
                     user_id="u1",
                 )
             )
-        with pytest.raises(pdf_signing.PdfSigningInputError):
+        with pytest.raises(signing.PdfSigningInputError):
             asyncio.run(
                 app_tools.sign(
-                    ctx, doc_id=doc_id, typed_name="  ", consent=True, user_id="u1"
+                    ctx,
+                    doc_id=doc_id,
+                    ceremony_id=self._ceremony(doc_id),
+                    signer_index=0,
+                    typed_name="  ",
+                    consent=True,
+                    user_id="u1",
                 )
             )
 
     def test_sign_wrong_state_rejected(self):
         opened = self._open(make_acroform_pdf())
         ctx = _mock_ctx(can_elicit=False)
-        with pytest.raises(pdf_signing.PdfSigningStateError):
+        with pytest.raises(signing.PdfSigningStateError):
             asyncio.run(
                 app_tools.sign(
                     ctx,
                     doc_id=opened.doc_id,
+                    ceremony_id="",
+                    signer_index=0,
                     typed_name="Eito",
                     consent=True,
                     user_id="u1",
@@ -155,7 +170,9 @@ class TestPdfSignerAppTools(PdfSigningTestBase):
 
     def test_cancel_returns_document_to_open(self):
         doc_id = self._open_awaiting()
-        result = app_tools.cancel(doc_id, user_id="u1")
+        result = app_tools.cancel(
+            doc_id, ceremony_id=self._ceremony(doc_id), signed_count=0, user_id="u1"
+        )
         assert result.status == "open"
         doc = repo.load_document(doc_id, "u1")
         assert doc.status == repo.PDF_STATUS_OPEN
@@ -245,7 +262,7 @@ class TestPdfExport(PdfSigningTestBase):
     def _stub_delivery(self):
         delivered: dict = {}
 
-        def _handler(user_id, destination, filename, data):
+        def _handler(user_id, destination, filename, data, context):
             delivered.update(
                 user_id=user_id,
                 draft_id=destination.draft_id,
@@ -265,7 +282,7 @@ class TestPdfExport(PdfSigningTestBase):
             )
 
         return delivered, patch.object(
-            pdf_forms_svc, "deliver_to_destination", side_effect=_handler
+            forms_svc, "deliver_to_destination", side_effect=_handler
         )
 
     def test_export_filled_document_defaults_filename(self):
@@ -308,7 +325,9 @@ class TestPdfExport(PdfSigningTestBase):
         _, stub = self._stub_delivery()
         with stub:
             result = self._export(opened.doc_id)
-        assert "data_base64" not in result.model_dump_json()
+        # Only the download destination (mode="bytes") may carry bytes; a
+        # Gmail export has no download part and no base64 PDF anywhere.
+        assert result.download is None
         assert "JVBERi" not in result.model_dump_json()
 
     def test_export_rejected_while_awaiting_signature(self):

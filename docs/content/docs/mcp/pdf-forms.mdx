@@ -4,42 +4,51 @@ description: Fill PDF forms with the model, sign them yourself - never the other
 ---
 
 The PDF tools let the host LLM do the drudgery of form filling - open a PDF
-email attachment, fill its fields (or overlay text on flat PDFs), and attach
-the result to a reply draft - while **signing remains a human-only ceremony**:
-you type your full legal name yourself, in a dedicated signing UI or your
-client's native dialog. The model cannot produce a signature.
+(email attachment, public URL or upload), fill its fields (or overlay text on
+flat PDFs), and attach the result to a reply draft - while **signing remains a
+human-only ceremony**: each signer types their own full legal name, in a
+dedicated signing UI or the client's native dialog. The model cannot produce
+a signature.
 
-## The four LLM-visible tools
+## The five LLM-visible tools
 
 ```
                      LLM-visible (autonomous use OK)
               ┌───────────────────────────────────────────┐
- Gmail        │ pdf_open(source)                          │
- attachment ─►│   → doc_id + field inventory              │
+ Gmail att.   │ pdf_open(source)                          │
+ URL, upload ►│   → doc_id + field inventory              │
               │     + text layout w/ coords (flat PDFs)   │
               │ pdf_edit(doc_id, ops[], render_pages?)    │
-              │   ops: set_field | add_text  (atomic)     │
-              │ pdf_request_signature(doc_id, placement)  │─── attaches the
-              │   → "awaiting_user_signature"             │    signing app
+              │   ops: set_field | add_text | add_field   │
+              │ pdf_request_signature(doc_id,             │─── attaches the
+              │   placement | signers[])                  │    signing app
               │ pdf_export(doc_id, destination)           │        │
-              │   → attach to Gmail draft, server-side    │        ▼
+              │   → Gmail draft, or download link         │        │
+              │ pdf_list_sessions() → who still signs     │        ▼
               └───────────────────────────────────────────┘ ┌─────────────┐
               ┌───────────────────────────────────────────┐ │ pdf_signer  │
   App-only    │ pdf_signer.get_document(doc_id)           │◄┤ app: review │
-  (iframe,    │ pdf_signer.sign(doc_id, typed_name,       │◄┤ all pages,  │
-  never for   │                 consent)                  │ │ type your   │
-  the LLM)    │ pdf_signer.cancel(doc_id)                 │◄┤ name, sign  │
+  (iframe,    │ pdf_signer.sign(doc_id, ceremony_id,      │◄┤ all pages,  │
+  never for   │   signer_index, typed_name, witness, ...) │ │ each signer │
+  the LLM)    │ pdf_signer.cancel(doc_id, ceremony_id, n) │◄┤ types, signs│
               └───────────────────────────────────────────┘ └─────────────┘
 ```
 
-The PDF bytes never enter the model's context: all state lives server-side in
-a document session keyed by `doc_id`, the iframe fetches bytes through
-app-only tools, and export attaches server-to-server. Page renders
+The PDF bytes never enter an LLM-visible tool result: all state lives
+server-side in a document session keyed by `doc_id`, the iframe fetches the
+bytes through the app-only `pdf_signer.get_document` (whose result does carry
+them, as `data_base64`, to the iframe only), and export attaches server-to-server or returns a signed download
+link. (`upload` sources carry base64 in from the caller - meant for CLI/API
+use.) Page renders
 (`render_pages`) travel as PNG images so vision-capable hosts can verify
 placement visually.
 
-Coordinates everywhere are **PDF user space**: origin at the page's
-bottom-left corner, units in points (1/72 inch).
+Coordinates everywhere are **PDF user space**, in points (1/72 inch). Each
+entry in `page_sizes` gives the page's visible area: its bottom-left corner
+(`left`, `bottom`, usually `0, 0`) plus `width` and `height`. `add_text`,
+`add_field` and `{page, x, y}` signature placements must fall inside that
+area. A `field_name` placement uses the document's own signature field
+where its author put it.
 
 ## Document lifecycle
 
@@ -61,7 +70,92 @@ bottom-left corner, units in points (1/72 inch).
   signing first) and defaults the filename to `{stem}-signed.pdf` /
   `{stem}-filled.pdf`.
 - Sessions are swept after `pdf_forms.session_ttl_hours` (config) of
-  inactivity.
+  inactivity. `pdf_list_sessions` shows each session's `status` (the enum:
+  `open`, `awaiting_signature` or `signed`) and a human-readable
+  `status_detail` (e.g. `awaiting signature from Witness (1 of 2 signed)`) -
+  filter and branch on `status`, show `status_detail` - plus its source
+  (URLs without their query string) and its last export.
+
+## Several signers and witnesses
+
+UK companies execute documents under the Companies Act 2006 s44(2)(b) by "a
+director of the company in the presence of a witness who attests the
+signature". Pass `signers` instead of `placement`, in signing order:
+
+```json
+{
+  "doc_id": "brave-otter",
+  "signers": [
+    {"role": "director", "placement": {"field_name": "director_signature"}},
+    {"role": "witness",  "placement": {"field_name": "witness_signature"},
+     "fields": {"name_field": "witness_name", "address_field": "witness_address"}}
+  ]
+}
+```
+
+```
+ request ──► awaiting_signature ─────────────────────────────────► signed
+             │ step 1: director types name → stamp + audit       (one seal)
+             │ step 2: witness types name + address, ticks        ▲
+             │   "I confirm I was physically present when         │
+             │    <director> signed." → stamp + audit ────────────┘
+             │ cancel at any step → back to open,
+             │   signatures from this ceremony discarded
+```
+
+- **Cancel versus decline.** Cancelling (the app's Cancel, or a decline or
+  failure in the chat-prompt fallback) ends the ceremony and discards its
+  signatures. Declining only the host's extra "Sign now?" confirmation in
+  the signing app keeps the ceremony `awaiting_signature` with every earlier
+  signature, so that signer can try again.
+- Everyone signs **on the same device, one after another** - the witness is
+  in the room. Each signer types their own name into their own stamp; the
+  signing app clears the form and hands over between steps.
+- A **witness** attests the nearest earlier non-witness signer, so it cannot
+  be first, and the server refuses a witness name equal to the attested
+  signer's. Their name and address go into `fields.name_field` /
+  `fields.address_field` when given, and are stamped under the witness
+  signature otherwise.
+- Every stamp shows the role, typed name, UTC time and the SHA-256 prefix of
+  the document as that signer saw it (so the witness's hash covers the
+  director's stamp). The PDF's embedded audit lists all signers; a witness's
+  record adds a `witness` object with their address, the presence statement
+  they confirmed, and which signer they attest. When the PDF still carries
+  this server's intact seal over the whole file, its earlier audit is kept
+  under `earlier`, separate from this ceremony's signers; an audit without
+  that seal is not carried forward.
+- The document stays `awaiting_signature` for the whole ceremony - `pdf_edit`
+  and `pdf_export` are refused until the last signer finishes - and the
+  PAdES seal is applied **once**, at the end: into the first signer's
+  signature field when that signer was placed by field, otherwise into a
+  dedicated `MyMCP-Seal` field. A later signer's field is never used.
+- Plans are checked before anything locks: placements must resolve, signers
+  need distinct, empty signature fields, coordinate stamps must fit on the
+  page, stamps must not overlap, labels must be renderable (Latin-1), and
+  name/address fields must be writable text fields.
+- A plain `placement` is a one-signer plan and behaves exactly as before.
+
+Witness presence is recorded as the witness's own confirmation; the server
+cannot verify physical presence. Law Society guidance is that the witness
+must be physically present, although the signature itself may be electronic.
+
+## Sources, destinations and fields
+
+| `pdf_open` source | |
+|---|---|
+| `{type: "gmail_attachment", message_id, attachment_id}` | Fetched server-side through the Gmail bridge |
+| `{type: "url", url}` | Public `https` only; private, loopback, link-local and CGNAT addresses refused on every redirect hop, the connection is pinned to the checked IP, size- and time-capped |
+| `{type: "upload", filename, data_base64}` | Bytes supplied by the caller |
+
+| `pdf_export` destination | |
+|---|---|
+| `{type: "gmail_draft", draft_id, replace_original?}` | Attach to a draft; `replace_original: true` then removes the draft's copies of the original file (matched by filename) in the same update that adds the new one |
+| `{type: "download"}` | `download.url`: a signed link to `/pdf/download/<token>`, valid `pdf_forms.download_url_ttl_minutes` (until `download.expires_at_utc`), bound to the exact exported bytes |
+
+On flat PDFs, `pdf_edit` can create empty fields first -
+`{op: "add_field", kind: "signature" | "text" | "date", name, page, x, y,
+width, height}` - and a later `pdf_request_signature` can target the new
+signature field.
 
 ## The signing ceremony
 
@@ -174,3 +268,6 @@ All knobs live in `common/pdf_forms.yaml`:
 | `session_ttl_hours` | 72 | Idle sweep for document sessions |
 | `signing.cert_path` / `signing.key_path` | unset | Production sealing key pair (PEM) |
 | `signing.dev_cert_dir` | `.pdf_signing` | Dev self-signed cert cache |
+| `url_fetch_timeout_seconds` | 15 | Deadline for the whole `url` download, redirects included |
+| `url_fetch_max_redirects` | 3 | Redirect hops for `url` sources |
+| `download_url_ttl_minutes` | 15 | Lifetime of `download` links |

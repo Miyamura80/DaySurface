@@ -69,12 +69,14 @@ TOOL_HINTS: dict[str, _Hints] = {
     "gmail_disconnect": _DELETE,
     "gmail_send": _SEND,
     # PDF forms
-    "pdf_open": _WRITE,
+    # Can fetch an arbitrary public URL (source {type: "url"}).
+    "pdf_open": _Hints(read_only=False, open_world=True),
     "pdf_edit": _WRITE,
     # Signing is terminal (no re-sign or revocation), and request_signature can
     # complete it in the same call via the elicitation fallback.
     "pdf_request_signature": _DELETE,
     "pdf_export": _WRITE,
+    "pdf_list_sessions": _READ,
     # Account and settings
     "sign_out": _WRITE,  # revokes sessions; signing in again restores access
     "webhook_list": _READ,

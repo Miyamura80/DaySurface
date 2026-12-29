@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import tempfile
 from contextlib import contextmanager
+from typing import Any
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
@@ -21,15 +22,10 @@ from sqlalchemy.pool import StaticPool
 
 from common import global_config
 from db.base import Base
-from models.pdf_forms import (
-    GmailAttachmentSource,
-    PdfOpenInput,
-    PdfRequestSignatureInput,
-    SignaturePlacement,
-)
-from services import pdf_documents_repo as repo
-from services import pdf_forms_svc, pdf_signing
-from services.pdf_ports import ResolvedPdfSource
+from models.pdf_forms import GmailAttachmentSource, PdfOpenInput
+from models.pdf_signing import PdfRequestSignatureInput, SignaturePlacement
+from services.pdf import ceremony, forms_svc, repo
+from services.pdf.ports import ResolvedPdfSource
 from tests.pdf_fixtures import make_acroform_pdf
 from tests.test_template import TestTemplate
 
@@ -78,14 +74,14 @@ class PdfServiceTestBase(SqlitePdfRepoTestBase):
 
     def _stub_source(self, data: bytes, filename: str = "nda.pdf"):
         return patch.object(
-            pdf_forms_svc,
+            forms_svc,
             "resolve_source",
             lambda user_id, source: ResolvedPdfSource(filename=filename, data=data),
         )
 
     def _open(self, data: bytes, filename: str = "nda.pdf", **kwargs):
         with self._stub_source(data, filename):
-            return pdf_forms_svc.pdf_open(
+            return forms_svc.pdf_open(
                 PdfOpenInput(user_id="u1", source=_SOURCE, **kwargs)
             )
 
@@ -102,9 +98,13 @@ class PdfSigningTestBase(PdfServiceTestBase):
         self._patchers.append(cert_patch)
 
     def _request(self, doc_id: str, placement: SignaturePlacement):
-        return pdf_forms_svc.pdf_request_signature(
+        return forms_svc.pdf_request_signature(
             PdfRequestSignatureInput(user_id="u1", doc_id=doc_id, placement=placement)
         )
+
+    def _ceremony(self, doc_id: str) -> str:
+        """The current ceremony id, as the signing app reads it."""
+        return repo.load_document(doc_id, "u1").ceremony_id or ""
 
     def _open_awaiting(self, data: bytes | None = None) -> str:
         """Open a doc and drive it to awaiting_signature on the sig field."""
@@ -113,7 +113,7 @@ class PdfSigningTestBase(PdfServiceTestBase):
         return opened.doc_id
 
     def _sign(self, doc_id: str, **overrides):
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "doc_id": doc_id,
             "user_id": "u1",
             "typed_name": "Eito Miyamura",
@@ -122,4 +122,4 @@ class PdfSigningTestBase(PdfServiceTestBase):
             "confirmed_via_elicitation": True,
         }
         kwargs.update(overrides)
-        return pdf_signing.perform_signing(**kwargs)
+        return ceremony.sign_step(**kwargs)

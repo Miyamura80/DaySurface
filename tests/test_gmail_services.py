@@ -54,6 +54,7 @@ from services.gmail_attachments_svc import (
 from services.gmail_curate_svc import gmail_curate_inbox
 from services.gmail_draft_helpers import (
     DraftGoneError,
+    _current_attachments,
     draft_thread_map,
     find_draft_id_for_thread,
 )
@@ -259,6 +260,31 @@ class TestParseMessageResource(TestTemplate):
         parsed = _parse_message_resource(msg)
         assert parsed["body_text"] is None
         assert parsed["body_html"] == "<p>hi</p>"
+
+    def test_small_named_file_without_attachment_id_keeps_its_bytes(self):
+        # Gmail inlines small parts; without an attachmentId these bytes are
+        # the only copy, so a draft rebuild must be able to carry them over.
+        msg = {
+            "id": "m",
+            "threadId": "t",
+            "snippet": "",
+            "internalDate": "1700000000000",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": _headers({"Subject": "s"}),
+                "parts": [
+                    {
+                        "mimeType": "text/plain",
+                        "filename": "notes.txt",
+                        "body": {"data": _b64url("hello"), "size": 5},
+                    }
+                ],
+            },
+        }
+        (att,) = _parse_message_resource(msg)["attachments"]
+        assert att["attachment_id"] is None
+        assert base64.b64decode(att["data"]) == b"hello"
+        assert _current_attachments(_parse_message_resource(msg)) == [att]
 
     def test_multipart_with_attachment(self):
         msg = {

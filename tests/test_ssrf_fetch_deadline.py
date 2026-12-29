@@ -16,8 +16,11 @@ import httpx
 import pytest
 
 from db.models.webhooks import WebhookDelivery, WebhookEvent
+from models.pdf_forms import UrlSource
 from services import image_proxy, webhook_delivery_svc
 from services._ssrf_guard import PinnedTarget
+from services.pdf import sources as pdf_sources
+from services.pdf.ports import resolve_source
 from tests.stall_server import StallServer
 from tests.test_template import TestTemplate
 
@@ -79,4 +82,33 @@ class TestWebhookDeliveryDeadline(TestTemplate):
             webhook_delivery_svc._post(
                 "https://hooks.test.example/header", "whsec_x", delivery, event
             )
+        assert time.monotonic() - start < _LIMIT
+
+
+class TestPdfUrlSourceDeadline(TestTemplate):
+    """pdf_open's url source: the whole download is bound by one deadline."""
+
+    @pytest.fixture(autouse=True)
+    def _server(self):
+        self.stall_server = StallServer()
+        with (
+            patch.object(
+                pdf_sources.global_config.pdf_forms,
+                "url_fetch_timeout_seconds",
+                _DEADLINE,
+            ),
+            patch.object(pdf_sources, "validate_and_pin", side_effect=self._pin),
+        ):
+            yield
+        self.stall_server.close()
+
+    def _pin(self, url: str, **_kwargs) -> PinnedTarget:
+        path = "/" + url.split("/", 3)[3]
+        return PinnedTarget(url=self.stall_server.url(path))
+
+    @pytest.mark.parametrize("mode", ["flood", "header", "trailer"])
+    def test_stalling_server_is_cut_off_at_the_deadline(self, mode):
+        start = time.monotonic()
+        with pytest.raises(pdf_sources.PdfSourceError):
+            resolve_source("u1", UrlSource(url=f"https://docs.test.example/{mode}.pdf"))
         assert time.monotonic() - start < _LIMIT

@@ -36,6 +36,7 @@ from api_server.routes import (
     google_oauth,
     health,
     index,
+    pdf_download,
     services,
     waitlist,
     well_known,
@@ -63,13 +64,21 @@ _OAUTH_SECRET_QS = re.compile(
     re.IGNORECASE,
 )
 
+# PDF download links carry their bearer token in the PATH, not the query, so
+# the query-string pattern above would log it verbatim.
+_PDF_DOWNLOAD_TOKEN = re.compile(r"(/pdf/download/)[^/?#\s\"']+")
+
+
+def _redact_access_line(value: str) -> str:
+    value = _OAUTH_SECRET_QS.sub(r"\1=[REDACTED]", value)
+    return _PDF_DOWNLOAD_TOKEN.sub(r"\1[REDACTED]", value)
+
 
 class _AccessLogSecretRedactor(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
             record.args = tuple(
-                _OAUTH_SECRET_QS.sub(r"\1=[REDACTED]", a) if isinstance(a, str) else a
-                for a in record.args
+                _redact_access_line(a) if isinstance(a, str) else a for a in record.args
             )
         return True
 
@@ -242,6 +251,7 @@ app.include_router(google_webhooks.router)
 app.include_router(agentic_payments.router)
 app.include_router(ask.router)
 app.include_router(waitlist.router)
+app.include_router(pdf_download.router)
 
 # --- OAuth authorization server for MCP clients ----------------------------
 # Only with MCP_AUTH_MODE=self (api_server/oauth/); a no-op for AuthKit.

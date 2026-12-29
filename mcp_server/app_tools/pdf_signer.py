@@ -32,20 +32,25 @@ from pydantic import BaseModel, Field
 from mcp_server.app_tools._auth_guard import guard_user_id
 from mcp_server.enhancers.base import client_can_elicit
 from mcp_server.server import mcp
-from models.pdf_forms import (
-    PdfDocStatus,
+from models.pdf_forms import PdfDocStatus
+from models.pdf_signing import (
     PdfSignerCancelResult,
     PdfSignerDocument,
     PdfSignResult,
-    SignaturePlacement,
+    SignerStamp,
+    WitnessInput,
 )
-from services.pdf_documents_repo import load_document
-from services.pdf_signing import (
-    abort_signing,
-    perform_signing,
-    resolve_stamp_rect,
-    validate_ceremony,
+from services.pdf.ceremony import (
+    cancel_ceremony,
+    plan_of,
+    record_declined_confirmation,
+    require_current,
+    sign_step,
+    stamp_rect_for,
+    wording,
 )
+from services.pdf.repo import PdfCeremonyReplacedError, load_document
+from services.pdf.signing import validate_ceremony
 
 _APP_META = {"ui": {"visibility": ["app"]}}
 
@@ -58,22 +63,32 @@ _APP_META = {"ui": {"visibility": ["app"]}}
 def get_document(doc_id: str, user_id: str = "") -> PdfSignerDocument:
     uid = guard_user_id(user_id)
     doc = load_document(doc_id, uid)
-    stamp_page: int | None = None
-    stamp_rect: list[float] | None = None
-    if doc.placement is not None:
-        # Resolve the placement to the exact stamp footprint server-side so
-        # the iframe's "Sign here" highlight shares one geometry source with
-        # the stamp drawing itself.
-        stamp_page, stamp_rect = resolve_stamp_rect(
-            doc.current_bytes, SignaturePlacement.model_validate(doc.placement)
-        )
+    signers: list[SignerStamp] = []
+    current: int | None = None
+    if doc.signers:
+        # Every placement resolved to its exact stamp footprint server-side,
+        # so the iframe's "Sign here" highlights share one geometry source
+        # with the stamp drawing itself.
+        plan = plan_of(doc)
+        current = plan.current(doc.signers_completed)
+        for row in plan.progress(doc.signers_completed):
+            page, rect = stamp_rect_for(doc.current_bytes, plan.entries[row.index])
+            signers.append(
+                SignerStamp(
+                    **row.model_dump(),
+                    stamp_page=page,
+                    stamp_rect=rect,
+                    witness_statement=plan.witness_statement_for(row.index),
+                )
+            )
     return PdfSignerDocument(
         doc_id=doc.doc_id,
         filename=doc.filename,
         status=PdfDocStatus(doc.status),
         page_count=doc.page_count,
-        stamp_page=stamp_page,
-        stamp_rect=stamp_rect,
+        signers=signers,
+        current_signer=current,
+        ceremony_id=doc.ceremony_id,
         data_base64=base64.b64encode(doc.current_bytes).decode("ascii"),
     )
 
@@ -81,31 +96,49 @@ def get_document(doc_id: str, user_id: str = "") -> PdfSignerDocument:
 class _SignConfirmation(BaseModel):
     """Host-native confirmation schema (flat primitives only, per spec)."""
 
-    confirm: bool = Field(description="Sign the document now")
+    # Defaults to False like the elicitation fallback's checkboxes: some
+    # hosts leave an unticked box out of the answer altogether, which must
+    # read as "not confirmed", not fail validation.
+    confirm: bool = Field(default=False, description="Sign the document now")
 
 
 @mcp.tool(
     name="pdf_signer.sign",
     description=(
-        "Complete the signing ceremony (called by the signing app after the "
-        "user typed their full legal name and ticked the consent box)."
+        "Complete the current signer's step of the signing ceremony (called "
+        "by the signing app after that signer typed their full legal name and "
+        "ticked the consent box; a witness also gives their address and "
+        "confirms they were present). ceremony_id and signer_index are what "
+        "the app was shown by get_document; a step aimed at a ceremony or "
+        "signer that is no longer current is refused. The last step seals "
+        "the document."
     ),
     meta=_APP_META,
 )
 async def sign(
     ctx: Context,
     doc_id: str,
+    ceremony_id: str,
+    signer_index: int,
     typed_name: str,
     consent: bool = False,
     user_id: str = "",
+    witness: WitnessInput | None = None,
 ) -> PdfSignResult:
     uid = guard_user_id(user_id)
     # Enforcement order per US-007: state first, ceremony inputs second,
     # host-native confirmation third, and only then the signature itself.
-    # validate_ceremony is the single shared predicate; perform_signing
+    # validate_ceremony is the single shared predicate; sign_step
     # re-runs it on a fresh row after the (arbitrarily long) confirmation.
     doc = load_document(doc_id, uid)
+    if doc.status == PdfDocStatus.AWAITING_SIGNATURE and doc.ceremony_id != ceremony_id:
+        # First: a stale view must not ask, nor write to the new ceremony.
+        # (Not awaiting at all: validate_ceremony's state error says so.)
+        raise PdfCeremonyReplacedError(doc_id)
     name = validate_ceremony(doc, typed_name, consent)
+    # Before the host dialog, which names the signer: a view that has not
+    # caught up must not ask with the wrong person's name.
+    require_current(plan_of(doc), doc.signers_completed, signer_index)
     confirmed = False
     # Declared-capability + back-channel gate, never attempt-when-unknown:
     # on 2026-07-28 (no server-initiated requests) and under stateless legacy
@@ -117,11 +150,7 @@ async def sign(
     if client_can_elicit(ctx.session):
         try:
             result = await ctx.elicit(
-                message=(
-                    f"Sign '{doc.filename}' as \"{name}\"? This applies your "
-                    "electronic signature and seals the document - it cannot "
-                    "be edited afterwards."
-                ),
+                message=_confirmation_message(doc, name),
                 schema=_SignConfirmation,
             )
         except MCPError as exc:
@@ -147,38 +176,56 @@ async def sign(
         )
         if result is not None and (accepted is None or not accepted.confirm):
             # Stays awaiting_signature: the user may retry from the app.
-            abort_signing(
+            record_declined_confirmation(
                 doc_id=doc_id,
                 user_id=uid,
                 reason="host_confirmation_declined",
                 channel="app",
-                back_to_open=False,
+                ceremony_id=ceremony_id,
             )
             return PdfSignResult(
                 doc_id=doc_id,
                 status="declined",
-                message=(
-                    "Signing was not confirmed in the host dialog. The "
-                    "document is still awaiting signature."
-                ),
+                message=wording.HOST_CONFIRM_DECLINED,
             )
         confirmed = result is not None
-    # Blocking work (pypdf clone + RSA seal) off the event loop.
+    # Blocking work (pypdf clone + stamp + RSA seal) off the event loop.
     signed_doc, audit = await asyncio.to_thread(
-        perform_signing,
+        sign_step,
         doc_id=doc_id,
         user_id=uid,
         typed_name=name,
         consent=consent,
         channel="app",
         confirmed_via_elicitation=confirmed,
+        signer_index=signer_index,
+        witness=witness,
+        expect_ceremony=ceremony_id,
     )
+    plan = plan_of(signed_doc)
+    if signed_doc.status != PdfDocStatus.SIGNED:
+        return PdfSignResult(
+            doc_id=signed_doc.doc_id,
+            status="step_signed",
+            signed_by=audit.typed_name,
+            signed_at_utc=audit.signed_at_utc,
+            next_signer=signed_doc.signers_completed,
+            message=wording.step_signed(plan, audit, signed_doc.signers_completed),
+        )
     return PdfSignResult(
         doc_id=signed_doc.doc_id,
         status="signed",
-        signed_by=audit["typed_name"],
-        signed_at_utc=audit["signed_at_utc"],
-        message=f"Signed by {audit['typed_name']} on {audit['signed_at_utc']}.",
+        signed_by=audit.typed_name,
+        signed_at_utc=audit.signed_at_utc,
+        message=f"{wording.all_signed(plan)}.",
+    )
+
+
+def _confirmation_message(doc, name: str) -> str:
+    """Host-dialog text for the current step (the last step also seals)."""
+    plan = plan_of(doc)
+    return wording.confirm_prompt(
+        plan, plan.current(doc.signers_completed), doc.filename, name
     )
 
 
@@ -186,17 +233,24 @@ async def sign(
     name="pdf_signer.cancel",
     description=(
         "Cancel the signing ceremony (called by the signing app); the "
-        "document returns to 'open' and can be edited again."
+        "document returns to 'open' and can be edited again. Signatures "
+        "already given in this ceremony are discarded. ceremony_id and "
+        "signed_count are what the app showed: a cancel aimed at a newer "
+        "ceremony is refused, and so is one made after more signatures "
+        "landed, so they are seen before being discarded."
     ),
     meta=_APP_META,
 )
-def cancel(doc_id: str, user_id: str = "") -> PdfSignerCancelResult:
+def cancel(
+    doc_id: str, ceremony_id: str, signed_count: int, user_id: str = ""
+) -> PdfSignerCancelResult:
     uid = guard_user_id(user_id)
-    abort_signing(
+    cancel_ceremony(
         doc_id=doc_id,
         user_id=uid,
         reason="user_cancelled_in_app",
         channel="app",
-        back_to_open=True,
+        expect_signed=signed_count,
+        expect_ceremony=ceremony_id,
     )
     return PdfSignerCancelResult(doc_id=doc_id, status="open")

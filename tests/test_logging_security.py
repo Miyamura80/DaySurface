@@ -170,3 +170,24 @@ class TestLoggingSecurity(TestTemplate):
             assert isinstance(message, str)
             assert "abc123def456ghi789jkl012" not in message
             assert "[REDACTED_KEY]" in message
+
+
+def test_access_log_redacts_pdf_download_token():
+    """The download link's bearer token is in the path, not the query."""
+    import logging  # noqa: PLC0415 - test-local
+
+    from api_server.server import _AccessLogSecretRedactor  # noqa: PLC0415
+
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("1.2.3.4:5", "GET", "/pdf/download/eyJTOKEN.sig-123?x=1", "1.1", 200),
+        None,
+    )
+    _AccessLogSecretRedactor().filter(record)
+    line = record.getMessage()
+    assert "eyJTOKEN" not in line
+    assert "/pdf/download/[REDACTED]?x=1" in line

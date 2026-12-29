@@ -187,5 +187,5 @@ cython_debug/
 # MCPJam conformance run artifacts (make mcp_conformance)
 mcp_conformance_results/
 
-# Auto-generated dev PDF sealing certificate (services/pdf_signing.py)
+# Auto-generated dev PDF sealing certificate (services/pdf/signing.py)
 .pdf_signing/

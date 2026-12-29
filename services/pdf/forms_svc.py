@@ -1,7 +1,7 @@
 """LLM-visible PDF tools: open, edit, request-signature, export.
 
 Part of the PDF core (isolation seam): no Gmail imports. Sources and
-destinations resolve through the ports in ``services/pdf_ports.py``; the
+destinations resolve through the ports in ``services/pdf/ports.py``; the
 Gmail adapters live in ``services/pdf_gmail_bridge.py``.
 
 Security invariant: no service in this module (or anywhere LLM-visible)
@@ -14,6 +14,7 @@ Coordinates are PDF user space: origin bottom-left, points (1/72 inch).
 
 from __future__ import annotations
 
+import uuid
 from pathlib import PurePosixPath
 
 from models.pdf_forms import (
@@ -24,22 +25,36 @@ from models.pdf_forms import (
     PdfExportResult,
     PdfOpenInput,
     PdfOpenResult,
+    PdfSource,
+    UrlSource,
+)
+from models.pdf_signing import (
+    CeremonyPlan,
     PdfRequestSignatureInput,
     PdfRequestSignatureResult,
-    SignaturePlacement,
 )
 from services import ModelFacingError, service
-from services.pdf_documents_repo import (
+from services.pdf.ceremony import (
+    PdfSignatureRequestError,
+    guidance,
+    open_ceremony,
+    plan_of,
+    wording,
+)
+from services.pdf.edit_engine import apply_ops
+from services.pdf.inspection import inspect_pdf
+from services.pdf.ports import ExportContext, deliver_to_destination, resolve_source
+from services.pdf.render import render_pages
+from services.pdf.repo import (
+    CeremonyUpdate,
+    PdfDocumentChangedError,
     PdfInvalidTransitionError,
     create_document,
     load_document,
     sweep_expired_documents,
     update_document,
 )
-from services.pdf_edit_engine import apply_ops
-from services.pdf_inspect import inspect_pdf
-from services.pdf_ports import deliver_to_destination, resolve_source
-from services.pdf_render import render_pages
+from services.pdf.sources import redacted_url
 
 
 class PdfEditSignedSourceError(ModelFacingError):
@@ -93,11 +108,25 @@ def _document_warnings(inspection) -> list[str]:
     return warnings
 
 
+def _source_locator(source: PdfSource) -> dict:
+    """What pdf_list_sessions shows as the source; never a secret.
+
+    An upload's bytes are already the session's bytes, and a URL's query
+    string (a presigned token, say) has no use once the bytes are stored.
+    """
+    ref = source.model_dump(exclude={"data_base64"})
+    if isinstance(source, UrlSource):
+        ref["url"] = redacted_url(source.url)
+    return ref
+
+
 @service(
     name="pdf_open",
     description=(
         "Open a PDF into a server-side editing session and return everything "
-        "needed to plan edits: a doc_id handle, the fillable form-field "
+        "needed to plan edits. source: {type:'gmail_attachment', message_id, "
+        "attachment_id}, {type:'url', url} (public https), or {type:'upload', "
+        "filename, data_base64}. Returns a doc_id handle, the fillable form-field "
         "inventory (name, type, current value, page, rect), and - for flat "
         "PDFs without form fields - the existing text layout with coordinates "
         "for anchoring text overlays. The PDF bytes stay server-side; every "
@@ -124,7 +153,7 @@ def pdf_open(input: PdfOpenInput) -> PdfOpenResult:
         filename=resolved.filename,
         data=resolved.data,
         page_count=inspection.page_count,
-        source_ref=input.source.model_dump(),
+        source_ref=_source_locator(input.source),
     )
     return PdfOpenResult(
         doc_id=doc.doc_id,
@@ -149,7 +178,11 @@ def pdf_open(input: PdfOpenInput) -> PdfOpenResult:
         "{op:'set_field', name, value} fills an AcroForm field (checkbox/"
         "radio/choice values must match the field's options); {op:'add_text', "
         "page, x, y, text, font_size?} stamps a text overlay onto a flat PDF "
-        "at PDF user-space coordinates (origin bottom-left, points). The "
+        "at PDF user-space coordinates (points, inside the page's visible "
+        "area from pdf_open's page_sizes: left/bottom plus width/height); "
+        "{op:'add_field', kind:'text'|'signature'|'date', name, page, x, y, "
+        "width, height} creates an empty field on a flat PDF (e.g. a "
+        "signature field for pdf_request_signature). The "
         "batch is atomic: any invalid op rejects the whole batch and the "
         "document is unchanged. Pass render_pages (1-based) to get PNG "
         "renders back for verifying placement. Rejected once a signature has "
@@ -174,12 +207,24 @@ def pdf_edit(input: PdfEditInput) -> PdfEditResult:
     # whole call with the document unchanged, or a retry would re-apply the
     # overlay ops on top of the committed first attempt.
     page_images = render_pages(new_bytes, input.render_pages, inspection.page_count)
-    update_document(
-        input.doc_id,
-        input.user_id,
-        data=new_bytes,
-        page_count=inspection.page_count,
-    )
+    try:
+        # Only onto the exact bytes this edit was computed from, and only
+        # while still open: an edit finishing after a signature request (or a
+        # signer's stamp) must not overwrite what the ceremony locked.
+        update_document(
+            input.doc_id,
+            input.user_id,
+            data=new_bytes,
+            page_count=inspection.page_count,
+            expect_status=PdfDocStatus.OPEN,
+            expect_bytes=doc.current_bytes,
+        )
+    except PdfDocumentChangedError as exc:
+        if exc.current != PdfDocStatus.OPEN:
+            raise PdfDocumentLockedError(
+                doc_id=input.doc_id, status=exc.current
+            ) from exc
+        raise
     return PdfEditResult(
         doc_id=input.doc_id,
         status=PdfDocStatus.OPEN,
@@ -189,67 +234,72 @@ def pdf_edit(input: PdfEditInput) -> PdfEditResult:
     )
 
 
-class PdfSignatureRequestError(ModelFacingError):
-    """Raised when a signature request is invalid for the document."""
+def _awaiting_result(
+    doc_id: str, plan: CeremonyPlan, completed: int, text: str, ceremony_id: str | None
+) -> PdfRequestSignatureResult:
+    return PdfRequestSignatureResult(
+        doc_id=doc_id,
+        status="awaiting_user_signature",
+        guidance=text,
+        signers=plan.progress(completed),
+        ceremony_id=ceremony_id,
+    )
 
 
-_AWAITING_GUIDANCE = (
-    "The document is now locked for signing. Only the user can sign: they "
-    "must review the document and type their full legal name in the signing "
-    "UI (or the confirmation dialog their client shows). You cannot sign on "
-    "their behalf or complete this step - tell the user the document is "
-    "ready for their signature."
-)
+def _still_awaiting(doc_id: str, user_id: str) -> PdfRequestSignatureResult:
+    """Re-emit the recorded ceremony's state (idempotent re-request).
 
-
-def _validate_placement(placement: SignaturePlacement, data: bytes):
-    """Document-dependent placement checks; returns the inspection.
-
-    The shape half (field_name XOR complete page/x/y) is enforced by
-    ``SignaturePlacement``'s own model validator; only the checks that need
-    the actual document live here.
+    Reloaded, so a request that lost a race reports what is true now: a
+    ceremony another channel finished is signed, one cancelled meanwhile is
+    not reopened from a stale view.
     """
-    inspection = inspect_pdf(data, include_text_layout=False)
-    if placement.is_field_based():
-        field = next(
-            (f for f in inspection.fields if f.name == placement.field_name), None
+    doc = load_document(doc_id, user_id)
+    if doc.status == PdfDocStatus.SIGNED:
+        plan = plan_of(doc)
+        return PdfRequestSignatureResult(
+            doc_id=doc_id,
+            status="signed",
+            guidance=wording.sealed(plan),
+            signers=plan.progress(plan.count),
         )
-        if field is None:
-            raise PdfSignatureRequestError(
-                f"No field named {placement.field_name!r} in this document."
-            )
-        if field.field_type != "signature":
-            raise PdfSignatureRequestError(
-                f"Field {placement.field_name!r} is a {field.field_type} field, "
-                "not a signature field. Use {page, x, y} placement instead."
-            )
-    elif placement.page is not None and placement.page > inspection.page_count:
+    if doc.status != PdfDocStatus.AWAITING_SIGNATURE:
         raise PdfSignatureRequestError(
-            f"placement page {placement.page} out of range "
-            f"(document has {inspection.page_count} pages)."
+            f"Document {doc_id!r} changed while signing was being requested "
+            "(the ceremony was cancelled). Call pdf_request_signature again."
         )
-    elif placement.x is not None and placement.y is not None:
-        # Anchor must be on the page: an off-page stamp would lock the
-        # ceremony onto a signature the user can never see.
-        size = inspection.page_sizes[(placement.page or 1) - 1]
-        if not (0 <= placement.x <= size.width and 0 <= placement.y <= size.height):
-            raise PdfSignatureRequestError(
-                f"placement ({placement.x}, {placement.y}) is outside page "
-                f"{placement.page}'s bounds ({size.width} x {size.height} pt)."
-            )
-    return inspection
+    plan = plan_of(doc)
+    completed = doc.signers_completed
+    # Re-emitted guidance owes the same disclosures as the first request:
+    # read back from that request's audit event, not re-derived from bytes.
+    request = next(
+        (
+            e
+            for e in reversed(doc.audit or [])
+            if e.get("event") == "signature_requested"
+        ),
+        {},
+    )
+    text = guidance(plan, completed) + wording.before_signing(
+        request.get("invalidates_existing_signatures") or [],
+        bool(request.get("earlier_audit_dropped")),
+    )
+    return _awaiting_result(doc_id, plan, completed, text, doc.ceremony_id)
 
 
 @service(
     name="pdf_request_signature",
     description=(
-        "Hand a filled PDF document over to the user for signing. Locks the "
-        "document (no further edits) and opens the signing ceremony: the user "
-        "reviews the document and types their full legal name themselves - "
-        "signing can never be performed by the assistant. placement says "
-        "where the signature stamp goes: a signature field's name from "
-        "pdf_open's fields[], or {page, x, y} in PDF user-space coordinates "
-        "(origin bottom-left, points) for flat PDFs. Call pdf_export "
+        "Hand a filled PDF document over for signing. Locks the document (no "
+        "further edits) and opens the signing ceremony: each signer reviews "
+        "the document and types their own full legal name - signing can never "
+        "be performed by the assistant. One signer: pass placement (a "
+        "signature field's name from pdf_open's fields[], or {page, x, y} in "
+        "PDF user space, origin bottom-left, points). Several signers or a "
+        "witness: pass signers, in order, e.g. [{role:'director', placement}, "
+        "{role:'witness', placement, fields:{name_field, address_field}}]; "
+        "they sign one after another on the same device, a witness also gives "
+        "their name and address and confirms they were physically present. "
+        "The document is sealed once, after the last signer. Call pdf_export "
         "afterwards to deliver the signed file."
     ),
     input_model=PdfRequestSignatureInput,
@@ -265,50 +315,60 @@ def pdf_request_signature(
             f"Document {input.doc_id!r} is already signed; re-signing is not supported."
         )
     if doc.status == PdfDocStatus.AWAITING_SIGNATURE:
-        # Idempotent re-request: keep the recorded placement, re-emit guidance
-        # (and, via the enhancer, re-open the signing app).
-        return PdfRequestSignatureResult(
-            doc_id=input.doc_id,
-            status="awaiting_user_signature",
-            guidance=_AWAITING_GUIDANCE,
-        )
-    inspection = _validate_placement(input.placement, doc.current_bytes)
-    guidance = _AWAITING_GUIDANCE
-    if inspection.existing_signatures:
-        # A pypdf rewrite at signing time invalidates third-party signatures;
-        # the user must hear that BEFORE they sign, not discover it after.
-        names = ", ".join(inspection.existing_signatures)
-        guidance += (
-            f" IMPORTANT: this document already carries digital signature(s) "
-            f"({names}) which the new signature will cryptographically "
-            "invalidate - make sure the user knows before they sign."
-        )
+        # Idempotent re-request: keep the recorded plan, re-emit guidance
+        # (and, via the enhancer, re-open the signing surface at the
+        # current signer).
+        return _still_awaiting(input.doc_id, input.user_id)
+    opened = open_ceremony(input, doc.current_bytes)
+    plan, existing = opened.plan, opened.inspection.existing_signatures
+    # The user must hear these BEFORE they sign, not discover them after.
+    text = guidance(plan, 0) + wording.before_signing(
+        existing, opened.earlier_audit_dropped
+    )
+    ceremony_id = uuid.uuid4().hex
+    first = plan.entries[0].placement
     try:
         update_document(
             input.doc_id,
             input.user_id,
             new_status=PdfDocStatus.AWAITING_SIGNATURE,
-            placement=input.placement.model_dump(),
+            # Not read by this version (the plan is); kept so a rollback to
+            # before migration 020 still finds the first signer's placement.
+            placement=first.model_dump(),
             audit_event={
                 "event": "signature_requested",
-                "placement": input.placement.model_dump(),
-                "invalidates_existing_signatures": inspection.existing_signatures,
+                "placement": first.model_dump(),
+                # Every signer's placement and fields, not only the first:
+                # the audit trail survives a rollback of migration 020, and
+                # re-upgrading rebuilds the plan of signed documents from it.
+                "signers": [
+                    e.model_dump(mode="json", exclude={"signed"}, exclude_none=True)
+                    for e in plan.entries
+                ],
+                "invalidates_existing_signatures": existing,
+                "earlier_audit_dropped": opened.earlier_audit_dropped,
             },
+            ceremony=CeremonyUpdate(
+                signers=plan.dump(),
+                signers_completed=0,
+                presign_bytes=doc.current_bytes,
+                ceremony_id=ceremony_id,
+            ),
+            # The plan was validated (and the rollback copy taken) from these
+            # bytes: an edit that committed meanwhile fails the lock instead
+            # of being erased by a later cancel.
+            expect_bytes=doc.current_bytes,
         )
+    except PdfDocumentChangedError as exc:
+        if exc.current == PdfDocStatus.AWAITING_SIGNATURE:
+            return _still_awaiting(input.doc_id, input.user_id)
+        raise
     except PdfInvalidTransitionError:
         # Concurrent request won the open -> awaiting race (the repo's row
-        # lock makes the transition atomic). Its placement stands; behave
+        # lock makes the transition atomic). Its plan stands; behave
         # exactly like the idempotent re-request branch above.
-        return PdfRequestSignatureResult(
-            doc_id=input.doc_id,
-            status="awaiting_user_signature",
-            guidance=_AWAITING_GUIDANCE,
-        )
-    return PdfRequestSignatureResult(
-        doc_id=input.doc_id,
-        status="awaiting_user_signature",
-        guidance=guidance,
-    )
+        return _still_awaiting(input.doc_id, input.user_id)
+    return _awaiting_result(input.doc_id, plan, 0, text, ceremony_id)
 
 
 class PdfExportStateError(ModelFacingError):
@@ -321,21 +381,30 @@ class PdfExportStateError(ModelFacingError):
         )
 
 
+_MAX_FILENAME = 255  # what pdf_open and Gmail attachments accept
+
+
 def _default_export_filename(original: str, signed: bool) -> str:
-    stem = PurePosixPath(original).stem or "document"
-    suffix = "signed" if signed else "filled"
-    return f"{stem}-{suffix}.pdf"
+    suffix = "-signed.pdf" if signed else "-filled.pdf"
+    # A source name already near the limit must still export.
+    stem = (PurePosixPath(original).stem or "document")[: _MAX_FILENAME - len(suffix)]
+    return f"{stem}{suffix}"
 
 
 @service(
     name="pdf_export",
     description=(
-        "Deliver a PDF document session to its destination - v1: attach it "
-        "to an existing Gmail draft, server-side (the PDF bytes never enter "
-        "this conversation). Default filename is '{original-stem}-signed.pdf' "
-        "for signed documents, '{original-stem}-filled.pdf' otherwise; "
-        "override with destination.filename. Returns the draft's resulting "
-        "attachment list. Rejected while a signature request is pending."
+        "Deliver a PDF document session. destination {type:'gmail_draft', "
+        "draft_id, replace_original?} attaches it to a Gmail draft "
+        "server-side (bytes never enter this conversation); "
+        "replace_original=true also removes the draft's attachments named "
+        "like the opened file (filename match only; if none matches, the new "
+        "file is added alongside and the result carries a warning). {type:'download'} returns a "
+        "short-lived signed link (the bytes never enter this conversation). "
+        "Default filename is '{original-stem}-signed.pdf' for signed "
+        "documents, '{original-stem}-filled.pdf' otherwise; override with "
+        "destination.filename. Rejected while a signing ceremony is in "
+        "progress."
     ),
     input_model=PdfExportInput,
     output_model=PdfExportResult,
@@ -350,7 +419,14 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         doc.filename, signed
     )
     delivery = deliver_to_destination(
-        input.user_id, input.destination, filename, doc.current_bytes
+        input.user_id,
+        input.destination,
+        filename,
+        doc.current_bytes,
+        ExportContext(
+            doc_id=doc.doc_id,
+            original_filename=doc.filename,
+        ),
     )
     update_document(
         input.doc_id,
@@ -359,6 +435,7 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
             "event": "exported",
             "destination_type": input.destination.type,
             "filename": filename,
+            "replaced_attachments": delivery.replaced_attachments,
         },
     )
     return PdfExportResult(
@@ -368,4 +445,7 @@ def pdf_export(input: PdfExportInput) -> PdfExportResult:
         destination_type=input.destination.type,
         draft_id=delivery.ref_id,
         attachments=delivery.attachments,
+        replaced_attachments=delivery.replaced_attachments,
+        download=delivery.download,
+        warnings=delivery.warnings,
     )

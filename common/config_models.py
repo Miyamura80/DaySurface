@@ -393,4 +393,22 @@ class PdfFormsConfig(BaseModel):
         ge=1,
         description="Age after which unexported document sessions may be swept.",
     )
+    url_fetch_timeout_seconds: float = Field(
+        default=15.0,
+        gt=0,
+        le=120,
+        description="Deadline for the whole pdf_open url download, redirects included.",
+    )
+    url_fetch_max_redirects: int = Field(
+        default=3,
+        ge=0,
+        le=10,
+        description="Redirects followed (each re-checked against private IPs).",
+    )
+    download_url_ttl_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=24 * 60,
+        description="Lifetime of pdf_export download links.",
+    )
     signing: PdfSigningConfig = Field(default_factory=PdfSigningConfig)
