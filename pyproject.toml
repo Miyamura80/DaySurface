@@ -1,6 +1,6 @@
 [project]
 name = "daysurface"
-version = "0.1.1"
+version = "0.2.0"
 description = "DaySurface is an MCP server for Gmail - rank, triage, and draft replies from inside your agent, over MCP, CLI, and HTTP."
 authors = [
     { name = "Miyamura80", email = "eitomiyamura@gmail.com" }
