@@ -1,5 +1,7 @@
 # DaySurface
 
+<!-- MCP Registry ownership marker for the PyPI package: mcp-name: io.github.Miyamura80/DaySurface -->
+
 <p align="center">
   <img src="media/banner.png" alt="DaySurface" width="400">
 </p>

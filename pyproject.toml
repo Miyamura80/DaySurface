@@ -1,6 +1,6 @@
 [project]
 name = "daysurface"
-version = "0.2.0"
+version = "0.2.1"
 description = "DaySurface is an MCP server for Gmail - rank, triage, and draft replies from inside your agent, over MCP, CLI, and HTTP."
 authors = [
     { name = "Miyamura80", email = "eitomiyamura@gmail.com" }
@@ -97,6 +97,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.metadata]
 allow-direct-references = true
+
+[tool.hatch.build]
+# Hatch reads only the root .gitignore, so the MCP Apps' node_modules (from
+# `make ci`) got packed and their broken .bin symlinks failed the build.
+exclude = ["**/node_modules"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src", "common", "utils", "services", "models", "mcp_server", "db", "api_server"]
