@@ -1,9 +1,12 @@
 name: Publish to MCP Registry
 
+# Runs after Release has uploaded the package: the registry checks that the
+# PyPI version exists, so publishing straight from the tag push raced it.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
 
 permissions:
   id-token: write
@@ -11,10 +14,24 @@ permissions:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      # PyPI's JSON API can lag the upload by a minute or two.
+      - name: Wait for the PyPI version
+        run: |
+          version=$(jq -r '.packages[0].version' server.json)
+          name=$(jq -r '.packages[0].identifier' server.json)
+          for _ in $(seq 1 30); do
+            curl --fail --silent "https://pypi.org/pypi/${name}/${version}/json" >/dev/null && exit 0
+            sleep 10
+          done
+          echo "::error::${name} ${version} is not on PyPI"; exit 1
 
       # The registry's old install.sh URL now 404s. Pinned release + checksum,
       # per https://modelcontextprotocol.io/registry/github-actions

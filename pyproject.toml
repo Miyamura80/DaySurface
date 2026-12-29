@@ -98,6 +98,11 @@ build-backend = "hatchling.build"
 [tool.hatch.metadata]
 allow-direct-references = true
 
+[tool.hatch.build]
+# Hatch reads only the root .gitignore, so the MCP Apps' node_modules (from
+# `make ci`) got packed and their broken .bin symlinks failed the build.
+exclude = ["**/node_modules"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src", "common", "utils", "services", "models", "mcp_server", "db", "api_server"]
 force-include = {"mcp_server/apps/gmail_inbox/dist/mcp-app.html" = "mcp_server/apps/gmail_inbox/dist/mcp-app.html", "mcp_server/apps/settings/dist/mcp-app.html" = "mcp_server/apps/settings/dist/mcp-app.html", "mcp_server/apps/pdf_signer/dist/mcp-app.html" = "mcp_server/apps/pdf_signer/dist/mcp-app.html", "docs/content/docs" = "docs/content/docs"}
